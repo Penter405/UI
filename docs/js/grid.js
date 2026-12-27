@@ -101,21 +101,64 @@ function parseComputedTracksPx(str) {
   return nums;
 }
 
+/* Clear any pinned % snapshot & saved custom tracks when user manually moves/edits/switches mode */
+function clearPinnedSnapshot(pl) {
+  if (!pl) return;
+  delete pl.pinnedPct;
+  delete pl.savedColTracks;
+  delete pl.savedRowTracks;
+}
+
+/* Pin children that currently rely on parent's grid so they stay in their EXACT spot when grid changes */
+function pinChildrenToCurrentGrid(parentUid, oldGrid) {
+  const hasCustomTracks = !!(
+    (Array.isArray(oldGrid.colTracks) && oldGrid.colTracks.length === oldGrid.cols) ||
+    (Array.isArray(oldGrid.rowTracks) && oldGrid.rowTracks.length === oldGrid.rows)
+  );
+  childrenOf(parentUid).forEach(ch => {
+    const pl = ensureElPlacement(ch);
+    if (pl.mode === 'grid' && !pl.useCustomGrid) {
+      if (hasCustomTracks) {
+        const nr = getNormalizedRect(ch);
+        pl.pinnedPct = {
+          leftPct: nr.x1 * 100,
+          topPct: nr.y1 * 100,
+          widthPct: (nr.x2 - nr.x1) * 100,
+          heightPct: (nr.y2 - nr.y1) * 100,
+        };
+        pl.savedColTracks = Array.isArray(oldGrid.colTracks) ? oldGrid.colTracks.slice() : null;
+        pl.savedRowTracks = Array.isArray(oldGrid.rowTracks) ? oldGrid.rowTracks.slice() : null;
+      } else {
+        delete pl.pinnedPct;
+        delete pl.savedColTracks;
+        delete pl.savedRowTracks;
+      }
+      pl.useCustomGrid = true;
+      pl.cols = oldGrid.cols;
+      pl.rows = oldGrid.rows;
+      pl.col = ch.gridPos.col;
+      pl.row = ch.gridPos.row;
+      pl.colSpan = ch.gridPos.colSpan;
+      pl.rowSpan = ch.gridPos.rowSpan;
+    }
+  });
+}
+
 function setGridDimensions(grid, newCols, newRows, parentUid, keepTracks) {
   const c = clampInt(newCols, 1, 48, grid.cols);
   const r = clampInt(newRows, 1, 48, grid.rows);
+  const nextColTracks = (keepTracks && Array.isArray(grid.colTracks)) ? fitTrackArray(grid.colTracks, c) : null;
+  const nextRowTracks = (keepTracks && Array.isArray(grid.rowTracks)) ? fitTrackArray(grid.rowTracks, r) : null;
+  const changed = c !== grid.cols || r !== grid.rows
+    || JSON.stringify(nextColTracks) !== JSON.stringify(grid.colTracks || null)
+    || JSON.stringify(nextRowTracks) !== JSON.stringify(grid.rowTracks || null);
+  if (changed) {
+    pinChildrenToCurrentGrid(parentUid, grid);
+  }
   grid.cols = c;
   grid.rows = r;
-  if (keepTracks && Array.isArray(grid.colTracks)) {
-    grid.colTracks = fitTrackArray(grid.colTracks, c);
-  } else {
-    grid.colTracks = null;
-  }
-  if (keepTracks && Array.isArray(grid.rowTracks)) {
-    grid.rowTracks = fitTrackArray(grid.rowTracks, r);
-  } else {
-    grid.rowTracks = null;
-  }
+  grid.colTracks = nextColTracks;
+  grid.rowTracks = nextRowTracks;
   clampChildrenToGrid(parentUid, grid);
 }
 
@@ -245,19 +288,14 @@ function computeDefaultGridPos(item, parentUid, override) {
   // Determine span from palette item hint relative to grid scope
   let colSpan, rowSpan;
   if (parentUid) {
-    colSpan = Math.max(1, Math.min(cols, Math.round(cols / 2)));
-    rowSpan = Math.max(1, Math.min(rows, Math.round(rows / 2)));
-    if (['h1','h2','h3','h4','h5','h6','p','span','label','button','input','a'].includes(item.tag)) {
-      rowSpan = 1;
-      colSpan = Math.min(cols, Math.max(1, Math.ceil(cols / 2)));
-    }
+    // Default every element added inside a container grid to 1×1 cell
+    colSpan = 1;
+    rowSpan = 1;
   } else {
     const pxW = item.w || 200;
     const pxH = item.h || 100;
     colSpan = Math.max(1, Math.min(cols, Math.ceil(pxW / (STAGE_W / cols))));
     rowSpan = Math.max(1, Math.min(rows, Math.ceil(pxH / (STAGE_H / rows))));
-    // Keep small elements neat
-    if (colSpan < 2 && cols >= 8 && !['br','sub','sup','hr'].includes(item.tag)) colSpan = Math.min(cols, 2);
     if (item.tag === 'header' || item.tag === 'footer' || item.tag === 'nav') {
       colSpan = Math.min(cols, Math.max(colSpan, Math.round(cols * 0.75)));
       rowSpan = 1;
@@ -358,8 +396,16 @@ function isElUsingSharedParentGrid(el) {
   return !!(pl.mode === 'grid' && !pl.useCustomGrid && pGrid && pGrid.enabled);
 }
 
-/* Exact percentage rect { leftPct, topPct, widthPct, heightPct } for a custom-grid element */
+/* Exact percentage rect { leftPct, topPct, widthPct, heightPct } for a custom-grid / pinned element */
 function customGridPosToPercent(pl) {
+  if (pl.pinnedPct) {
+    return {
+      leftPct: pl.pinnedPct.leftPct,
+      topPct: pl.pinnedPct.topPct,
+      widthPct: pl.pinnedPct.widthPct,
+      heightPct: pl.pinnedPct.heightPct,
+    };
+  }
   const cols = clampInt(pl.cols, 1, 48, 1);
   const rows = clampInt(pl.rows, 1, 48, 1);
   const gp = clampGridPos(pl, { cols, rows });
@@ -489,6 +535,7 @@ function setElPlacementMode(uid, newMode) {
   const pGrid = getGridForParent(d.parentUid);
 
   if (newMode === 'px') {
+    clearPinnedSnapshot(pl);
     pl.mode = 'px';
     pl.offsetX = Math.max(0, Math.round(curNorm.x1 * ref.w));
     pl.offsetY = Math.max(0, Math.round(curNorm.y1 * ref.h));
@@ -497,6 +544,7 @@ function setElPlacementMode(uid, newMode) {
     d.x = pl.offsetX;
     d.y = pl.offsetY;
   } else {
+    clearPinnedSnapshot(pl);
     pl.mode = 'grid';
     const gCols = pl.useCustomGrid ? pl.cols : pGrid.cols;
     const gRows = pl.useCustomGrid ? pl.rows : pGrid.rows;
@@ -518,6 +566,7 @@ function setElCustomGrid(uid, useCustom, cols, rows) {
   if (!d) return;
   const pl = ensureElPlacement(d);
   const curNorm = getNormalizedRect(d);
+  clearPinnedSnapshot(pl);
   pl.mode = 'grid';
   pl.useCustomGrid = !!useCustom;
   if (useCustom) {
@@ -764,6 +813,7 @@ function moveElByGrid(uid, dCol, dRow) {
   }, g);
   const changed = next.col !== pl.col || next.row !== pl.row;
   if (!changed) return;
+  clearPinnedSnapshot(pl);
   pl.col = next.col; pl.row = next.row; pl.colSpan = next.colSpan; pl.rowSpan = next.rowSpan;
   d.gridPos = { ...next };
   const hits = checkCandidateOverlaps(d.parentUid, d.gridPos, d.uid, g.isCustom ? g : null);
@@ -794,6 +844,7 @@ function resizeElByGrid(uid, dColSpan, dRowSpan) {
     colSpan: nextColSpan,
     rowSpan: nextRowSpan,
   }, g);
+  clearPinnedSnapshot(pl);
   pl.col = next.col; pl.row = next.row; pl.colSpan = next.colSpan; pl.rowSpan = next.rowSpan;
   d.gridPos = { ...next };
   const hits = checkCandidateOverlaps(d.parentUid, d.gridPos, d.uid, g.isCustom ? g : null);
@@ -844,6 +895,7 @@ function setElGridScope(uid, newParentUid, targetCol, targetRow) {
       next = clampGridPos({ col: pl.col, row: pl.row, colSpan, rowSpan }, g);
     }
     pl.cols = g.cols; pl.rows = g.rows;
+    clearPinnedSnapshot(pl);
     pl.col = next.col; pl.row = next.row; pl.colSpan = next.colSpan; pl.rowSpan = next.rowSpan;
     d.gridPos = { ...next };
   }
@@ -1550,6 +1602,7 @@ function openAdjustModal(uid) {
       d.h = clampInt(document.getElementById('adj-px-h').value, 10, 4000, d.h || 40);
     } else {
       pl.useCustomGrid = useCustom;
+      clearPinnedSnapshot(pl);
       const gCols = useCustom ? clampInt(document.getElementById('adj-gcols').value, 1, 48, 3) : pGrid.cols;
       const gRows = useCustom ? clampInt(document.getElementById('adj-grows').value, 1, 48, 2) : pGrid.rows;
       const clamped = clampGridPos({
@@ -2019,6 +2072,12 @@ function openCallGridModal(targetParentUid, spawnAtCell) {
       toast('Spawned Grid <div> (' + cols + '×' + rows + ')', 'success');
     } else {
       const targetGrid = getGridForParent(scopeUid);
+      const changed = cols !== targetGrid.cols || rows !== targetGrid.rows
+        || JSON.stringify(cleanCols) !== JSON.stringify(targetGrid.colTracks || null)
+        || JSON.stringify(cleanRows) !== JSON.stringify(targetGrid.rowTracks || null);
+      if (changed) {
+        pinChildrenToCurrentGrid(scopeUid, targetGrid);
+      }
       targetGrid.enabled = true;
       targetGrid.cols = cols;
       targetGrid.rows = rows;
@@ -2032,7 +2091,7 @@ function openCallGridModal(targetParentUid, spawnAtCell) {
       selectElement(scopeUid || '__body__');
       ov.classList.remove('open');
       const scopeName = scopeUid ? elShortLabel(findEl(scopeUid)) : 'Global Grid';
-      toast(scopeName + ' → ' + cols + '×' + rows + (cleanCols || cleanRows ? ' (custom tracks)' : ''), 'success');
+      toast(scopeName + ' → ' + cols + '×' + rows + (changed ? ' (existing elements kept in place)' : ''), 'success');
     }
   });
 

@@ -605,6 +605,37 @@ body {
   color: #ffd1d1;
 }
 
+/* Amber overlay showing the selected element's own saved grid (e.g. pinned 16×9 or custom 3×2) */
+.grid-overlay.selected-el-grid-overlay {
+  z-index: 42;
+  pointer-events: none;
+}
+.grid-overlay.selected-el-grid-overlay .grid-cell-guide {
+  border: 1.5px dashed rgba(240, 192, 48, 0.55);
+  background: rgba(240, 192, 48, 0.02);
+}
+.grid-overlay.selected-el-grid-overlay .grid-cell-coord {
+  color: rgba(240, 192, 48, 0.9);
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+.selected-el-grid-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 95;
+  pointer-events: none;
+  background: rgba(24, 21, 12, 0.92);
+  border: 1px solid #f0c030;
+  color: #ffe380;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 5px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
 /* Overlap intersection overlay rendered on the grid */
 .grid-overlap-zone {
   pointer-events: none;

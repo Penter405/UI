@@ -149,6 +149,9 @@ function buildCSS(classMap) {
     if (d.fontFamily) rules.push('font-family: ' + d.fontFamily);
     if (d.fontSize) rules.push('font-size: ' + d.fontSize + 'px');
     if (d.fontWeight) rules.push('font-weight: ' + d.fontWeight);
+    if (d.text && /\s{2,}|^\s|\s$|\n/.test(d.text)) {
+      rules.push('white-space: pre-wrap');
+    }
     // layout (skip display override if own grid is enabled)
     if (!ownGrid) {
       if (d.display) rules.push('display: ' + d.display);

@@ -458,11 +458,16 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   parentDom.appendChild(wrap);
 
   // ── Left-click: select + hold-and-move anywhere on element ──
+  // (Let native mouse selection/typing work inside <input>/<textarea>/<select> on canvas)
   wrap.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
     if (e.target.classList.contains('el-resize')) return;
     e.stopPropagation();
     selectElement(desc.uid);
+    const t = e.target;
+    const isNativeEditable = (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+      && !t.closest('.el-handle');
+    if (isNativeEditable) return;
     startElementDrag(desc, wrap, e);
   });
 
@@ -611,6 +616,7 @@ function startElementDrag(desc, wrap, startEvent) {
       wrap.classList.remove('is-dragging');
       clearSnapGhosts();
       if (!dragging || !lastRect) return;
+      clearPinnedSnapshot(pl);
       pl.col = lastRect.col; pl.row = lastRect.row;
       pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
       desc.gridPos = { ...lastRect };
@@ -786,6 +792,7 @@ function startElementResize(desc, wrap, startEvent) {
     document.removeEventListener('mouseup', onUp);
     clearSnapGhosts();
     if (inGrid && lastRect) {
+      clearPinnedSnapshot(pl);
       pl.col = lastRect.col; pl.row = lastRect.row;
       pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
       desc.gridPos = { ...lastRect };
@@ -880,6 +887,10 @@ function createRenderedEl(desc) {
   } else {
     applyDescStyles(el, desc);
   }
+  // Preserve spaces (including leading/trailing/multiple ' ') and newlines in text content
+  if (!voidTags.includes(desc.tag) && desc.text && /\s{2,}|^\s|\s$|\n/.test(desc.text)) {
+    el.style.whiteSpace = 'pre-wrap';
+  }
   return el;
 }
 
@@ -955,13 +966,53 @@ function refreshCanvas() {
     renderOverlapZones(canvas, null, overlapData.pairs);
   }
 
-  // Re-apply selection
+  // Re-apply selection & show selected element's own saved placement grid
   if (App.selected && App.selected !== '__body__') {
     const w = canvas.querySelector('[data-uid="' + App.selected + '"]');
     if (w) w.classList.add('selected');
   }
+  renderSelectedElementGridOverlay();
   reapplyHighlights();
   fitStageTo16x9();
+}
+
+/* ── Show the selected element's own saved grid (amber overlay) when tapped ── */
+function renderSelectedElementGridOverlay() {
+  document.querySelectorAll('.selected-el-grid-overlay, .selected-el-grid-badge').forEach(el => el.remove());
+  if (!App.selected || App.selected === '__body__') return;
+  const d = findEl(App.selected);
+  if (!d) return;
+  const pl = ensureElPlacement(d);
+
+  // Only show the extra amber reference grid when the element has its own custom/saved grid
+  // (e.g. pinned from an older 16×9 grid or manually set to its own C×R grid)
+  if (pl.mode !== 'grid' || !pl.useCustomGrid) return;
+
+  const scopeDom = d.parentUid
+    ? document.querySelector('.el-wrapper[data-uid="' + d.parentUid + '"] > .el-content > .canvas-rendered-el')
+    : document.getElementById('canvas');
+  if (!scopeDom) return;
+
+  const savedGrid = {
+    cols: pl.cols,
+    rows: pl.rows,
+    gap: 0,
+    colTracks: Array.isArray(pl.savedColTracks) && pl.savedColTracks.length === pl.cols ? pl.savedColTracks : null,
+    rowTracks: Array.isArray(pl.savedRowTracks) && pl.savedRowTracks.length === pl.rows ? pl.savedRowTracks : null,
+  };
+
+  const ov = createGridOverlay(savedGrid, false);
+  ov.classList.add('selected-el-grid-overlay');
+  if (scopeDom.style.padding) ov.style.padding = scopeDom.style.padding;
+  scopeDom.appendChild(ov);
+
+  // Floating pill showing which saved grid is displayed
+  const badge = document.createElement('div');
+  badge.className = 'selected-el-grid-badge';
+  badge.textContent = '⊞ ' + elShortLabel(d) + ' saved grid: ' + pl.cols + '×' + pl.rows
+    + ' · pos (' + pl.col + ', ' + pl.row + ')'
+    + ((pl.colSpan > 1 || pl.rowSpan > 1) ? (' span ' + pl.colSpan + '×' + pl.rowSpan) : '');
+  scopeDom.appendChild(badge);
 }
 
 /* ── Select element ── */
@@ -980,6 +1031,7 @@ function selectElement(uid) {
   } else if (uid === '__body__') {
     if (bodyNode) bodyNode.classList.add('selected');
   }
+  renderSelectedElementGridOverlay();
   refreshProps();
   if (App.pathActive || App.childActive) reapplyHighlights();
 }

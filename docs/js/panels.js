@@ -550,7 +550,33 @@ function bindProps() {
   });
   onChange('prop-id', (d, v) => { d.elId = v; });
   onChange('prop-class', (d, v) => { d.elClass = v; });
-  onChange('prop-text', (d, v) => { d.text = v; });
+
+  // Live text update: mutate text in-place without rebuilding entire canvas (keeps IME/focus/spaces smooth)
+  (function bindTextLive() {
+    const el = document.getElementById('prop-text');
+    if (!el) return;
+    let debounceTimer;
+    el.addEventListener('input', () => {
+      if (!App.selected || App.selected === '__body__') return;
+      const d = findEl(App.selected);
+      if (!d) return;
+      d.text = el.value;
+      const inner = document.querySelector('.el-wrapper[data-uid="' + d.uid + '"] > .el-content > .canvas-rendered-el');
+      const hasChildren = childrenOf(d.uid).length > 0;
+      const hasInnerGrid = !!(d.grid && d.grid.enabled && canBeGridContainer(d.tag));
+      const isVoid = ['img','input','br','hr','progress','meter'].includes(d.tag);
+      if (inner && !isVoid && !hasChildren && !hasInnerGrid) {
+        inner.textContent = d.text;
+        inner.style.whiteSpace = (d.text && /\s{2,}|^\s|\s$|\n/.test(d.text)) ? 'pre-wrap' : '';
+      } else {
+        refreshCanvas();
+      }
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        pushHistory(); saveToStorage(); refreshLayers();
+      }, 500);
+    });
+  })();
   onChange('prop-src', (d, v) => { d.src = v; });
   onChange('prop-href', (d, v) => { d.href = v; });
   onChange('prop-alt', (d, v) => { d.alt = v; });
@@ -739,6 +765,7 @@ function bindProps() {
       const d = findEl(App.selected);
       const pl = ensureElPlacement(d);
       pl.useCustomGrid = true;
+      clearPinnedSnapshot(pl);
       pl[key] = clampInt(inp.value, 1, 48, pl[key]);
       const clamped = clampGridPos(pl, { cols: pl.cols, rows: pl.rows });
       pl.col = clamped.col; pl.row = clamped.row;
@@ -759,6 +786,7 @@ function bindProps() {
       const d = findEl(App.selected);
       const pl = ensureElPlacement(d);
       const g = getElementEffectiveGrid(d);
+      clearPinnedSnapshot(pl);
       pl[key] = clampInt(inp.value, 1, 48, pl[key]);
       const clamped = clampGridPos(pl, g);
       pl.col = clamped.col; pl.row = clamped.row;
@@ -864,8 +892,10 @@ function bindProps() {
       const d = findEl(App.selected);
       if (!d || !canBeGridContainer(d.tag)) return;
       const [c, r] = btn.dataset.elPreset.split(',').map(Number);
-      d.grid = { ...(d.grid || {}), enabled: true, cols: c, rows: r, gap: d.grid?.gap ?? 4, showGrid: true, colTracks: null, rowTracks: null };
-      clampChildrenToGrid(d.uid, d.grid);
+      if (!d.grid) d.grid = { enabled: true, cols: c, rows: r, gap: 4, showGrid: true, colTracks: null, rowTracks: null };
+      d.grid.enabled = true;
+      d.grid.showGrid = true;
+      setGridDimensions(d.grid, c, r, d.uid, false);
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
       toast('<' + d.tag + '> Grid → ' + c + '×' + r, 'success');
@@ -1038,8 +1068,8 @@ function bindToolbar() {
 /* ═══════════════ KEYBOARD SHORTCUTS ═══════════════ */
 function bindKeyboard() {
   document.addEventListener('keydown', e => {
-    // Don't intercept when typing in inputs
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    // Don't intercept when typing in inputs or contenteditable elements
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable) return;
 
     // Delete selected element (with confirmation)
     if (e.key === 'Delete' && App.selected && App.selected !== '__body__') {
