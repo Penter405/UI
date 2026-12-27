@@ -96,14 +96,16 @@
       <div class="cb-sep"></div>
 
       <div class="cb-group">
-        <button class="cb-btn" id="btn-toggle-grid-lines" title="Enable / Disable Global Grid">⊞ Grid</button>
+        <button class="cb-btn" id="btn-toggle-grid-lines" title="Enable / Disable Global Grid">⊞ Grid: OFF</button>
         <button class="cb-btn cb-btn-accent" id="btn-call-grid" title="Open custom Grid Picker (set any rows, columns & sizes)">⊞ Call Grid…</button>
-        <span class="cb-dim">C</span>
-        <input class="cb-num" id="bar-grid-cols" type="number" min="1" max="48" value="16" title="Global Grid columns" />
-        <span class="cb-dim">× R</span>
-        <input class="cb-num" id="bar-grid-rows" type="number" min="1" max="48" value="9" title="Global Grid rows" />
-        <span class="cb-dim">Gap</span>
-        <input class="cb-num" id="bar-grid-gap" type="number" min="0" max="48" value="4" title="Global Grid gap (px)" />
+        <span id="bar-grid-dims" style="display:none;align-items:center;gap:5px">
+          <span class="cb-dim">C</span>
+          <input class="cb-num" id="bar-grid-cols" type="number" min="1" max="48" value="16" title="Global Grid columns" />
+          <span class="cb-dim">× R</span>
+          <input class="cb-num" id="bar-grid-rows" type="number" min="1" max="48" value="9" title="Global Grid rows" />
+          <span class="cb-dim">Gap</span>
+          <input class="cb-num" id="bar-grid-gap" type="number" min="0" max="48" value="4" title="Global Grid gap (px)" />
+        </span>
       </div>
 
       <div class="cb-spacer"></div>
@@ -175,31 +177,33 @@
               <input type="checkbox" id="body-grid-enabled" />
               <span>Enable Global Grid (16:9 % layout)</span>
             </label>
-            <label class="prop-check">
-              <input type="checkbox" id="body-grid-show" checked />
-              <span>Show Grid Lines &amp; Numbers</span>
-            </label>
-            <div class="prop-row-2">
-              <div>
-                <div class="prop-label">Columns</div>
-                <input class="prop-input" id="body-grid-cols" type="number" min="1" max="48" value="16" />
+            <div id="global-grid-opts" style="display:none">
+              <label class="prop-check">
+                <input type="checkbox" id="body-grid-show" checked />
+                <span>Show Grid Lines &amp; Numbers</span>
+              </label>
+              <div class="prop-row-2">
+                <div>
+                  <div class="prop-label">Columns</div>
+                  <input class="prop-input" id="body-grid-cols" type="number" min="1" max="48" value="16" />
+                </div>
+                <div>
+                  <div class="prop-label">Rows</div>
+                  <input class="prop-input" id="body-grid-rows" type="number" min="1" max="48" value="9" />
+                </div>
               </div>
-              <div>
-                <div class="prop-label">Rows</div>
-                <input class="prop-input" id="body-grid-rows" type="number" min="1" max="48" value="9" />
+              <div class="prop-row">
+                <span class="prop-label">Gap (px)</span>
+                <input class="prop-input" id="body-grid-gap" type="number" min="0" max="48" value="4" />
               </div>
+              <div class="preset-btns">
+                <button type="button" class="mini-btn" data-global-preset="16,9">16×9</button>
+                <button type="button" class="mini-btn" data-global-preset="12,12">12×12</button>
+                <button type="button" class="mini-btn" data-global-preset="12,8">12×8</button>
+                <button type="button" class="mini-btn" data-global-preset="24,12">24×12</button>
+              </div>
+              <button type="button" class="btn" id="btn-body-call-grid" style="width:100%;margin-top:6px;font-size:11px">⊞ Customize Rows &amp; Cols…</button>
             </div>
-            <div class="prop-row">
-              <span class="prop-label">Gap (px)</span>
-              <input class="prop-input" id="body-grid-gap" type="number" min="0" max="48" value="4" />
-            </div>
-            <div class="preset-btns">
-              <button type="button" class="mini-btn" data-global-preset="16,9">16×9</button>
-              <button type="button" class="mini-btn" data-global-preset="12,12">12×12</button>
-              <button type="button" class="mini-btn" data-global-preset="12,8">12×8</button>
-              <button type="button" class="mini-btn" data-global-preset="24,12">24×12</button>
-            </div>
-            <button type="button" class="btn" id="btn-body-call-grid" style="width:100%;margin-top:6px;font-size:11px">⊞ Customize Rows &amp; Cols…</button>
           </div>
         </div>
 

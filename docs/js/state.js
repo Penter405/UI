@@ -309,6 +309,7 @@ function escapeAttr(s) {
 function saveToStorage() {
   try {
     const data = {
+      gridInitVersion: 2,
       elements: App.elements,
       nextId: App.nextId,
       body: App.body,
@@ -337,6 +338,16 @@ function loadFromStorage() {
         showGrid: true,
         ...(data.body.grid || {}),
       };
+    }
+    // Migrate legacy auto-saved state that had Global Grid forced ON before v2
+    if (data.gridInitVersion !== 2 && App.body.grid.enabled) {
+      if (App.elements.length === 0) {
+        App.body.grid.enabled = false;
+      } else if (typeof pinChildrenToCurrentGrid === 'function') {
+        pinChildrenToCurrentGrid(null, App.body.grid);
+        App.body.grid.enabled = false;
+      }
+      saveToStorage();
     }
     if (typeof migrateGridState === 'function') migrateGridState();
     return true;

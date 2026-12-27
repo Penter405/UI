@@ -224,6 +224,8 @@ function refreshProps() {
       document.getElementById('body-font-family').value = App.body.fontFamily || '';
       document.getElementById('body-padding').value = App.body.padding || '';
       document.getElementById('body-grid-enabled').checked = !!App.body.grid.enabled;
+      const gOpts = document.getElementById('global-grid-opts');
+      if (gOpts) gOpts.style.display = App.body.grid.enabled ? '' : 'none';
       document.getElementById('body-grid-show').checked = !!App.body.grid.showGrid;
       document.getElementById('body-grid-cols').value = App.body.grid.cols;
       document.getElementById('body-grid-rows').value = App.body.grid.rows;

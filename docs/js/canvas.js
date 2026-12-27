@@ -319,7 +319,12 @@ function syncCanvasBar() {
   ensureGridObjects();
   const g = App.body.grid;
   const btn = document.getElementById('btn-toggle-grid-lines');
-  if (btn) btn.classList.toggle('active', !!(g.enabled && g.showGrid));
+  if (btn) {
+    btn.classList.toggle('active', !!g.enabled);
+    btn.textContent = g.enabled ? '⊞ Grid: ON' : '⊞ Grid: OFF';
+  }
+  const dims = document.getElementById('bar-grid-dims');
+  if (dims) dims.style.display = g.enabled ? 'inline-flex' : 'none';
   const cIn = document.getElementById('bar-grid-cols');
   const rIn = document.getElementById('bar-grid-rows');
   const gIn = document.getElementById('bar-grid-gap');

@@ -1277,33 +1277,35 @@ function openCanvasContextMenu(clientX, clientY, parentUid, col, row, pxX, pxY) 
     openCallGridModal(parentUid, { col, row });
   }));
 
-  const presetRow = document.createElement('div');
-  presetRow.className = 'ctx-preset-row';
-  const presets = parentEl
-    ? [[2,2],[3,3],[4,4],[6,4],[8,6]]
-    : [[12,8],[12,12],[16,9],[24,12]];
-  presets.forEach(([c, r]) => {
-    const b = document.createElement('button');
-    b.className = 'ctx-chip' + (g.cols === c && g.rows === r && !g.colTracks && !g.rowTracks ? ' active' : '');
-    b.textContent = c + '×' + r;
-    b.addEventListener('click', () => {
-      g.enabled = true;
-      setGridDimensions(g, c, r, parentUid, false);
-      pushHistory(); saveToStorage();
-      refreshCanvas(); refreshProps();
-      toast(scopeLabel + ' → ' + c + '×' + r, 'success');
-      closeContextMenu();
+  if (gridOn) {
+    const presetRow = document.createElement('div');
+    presetRow.className = 'ctx-preset-row';
+    const presets = parentEl
+      ? [[2,2],[3,3],[4,4],[6,4],[8,6]]
+      : [[12,8],[12,12],[16,9],[24,12]];
+    presets.forEach(([c, r]) => {
+      const b = document.createElement('button');
+      b.className = 'ctx-chip' + (g.cols === c && g.rows === r && !g.colTracks && !g.rowTracks ? ' active' : '');
+      b.textContent = c + '×' + r;
+      b.addEventListener('click', () => {
+        g.enabled = true;
+        setGridDimensions(g, c, r, parentUid, false);
+        pushHistory(); saveToStorage();
+        refreshCanvas(); refreshProps();
+        toast(scopeLabel + ' → ' + c + '×' + r, 'success');
+        closeContextMenu();
+      });
+      presetRow.appendChild(b);
     });
-    presetRow.appendChild(b);
-  });
-  menu.appendChild(presetRow);
+    menu.appendChild(presetRow);
 
-  menu.appendChild(ctxItem(g.showGrid ? '👁 Hide Grid Lines' : '👁 Show Grid Lines', '', () => {
-    g.showGrid = !g.showGrid;
-    saveToStorage();
-    refreshCanvas(); refreshProps();
-    closeContextMenu();
-  }));
+    menu.appendChild(ctxItem(g.showGrid ? '👁 Hide Grid Lines' : '👁 Show Grid Lines', '', () => {
+      g.showGrid = !g.showGrid;
+      saveToStorage();
+      refreshCanvas(); refreshProps();
+      closeContextMenu();
+    }));
+  }
 
   menu.appendChild(ctxItem('⚙ Configure in Panel…', '', () => {
     selectElement(parentUid || '__body__');
