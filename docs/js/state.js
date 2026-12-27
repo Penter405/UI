@@ -7,7 +7,7 @@ window.App = {
   selected: null,    // uid of selected element ('__body__' for body)
   pathActive: false,
   childActive: false,
-  // body virtual element — stores styles for <body>
+  // body virtual element — stores styles & global grid for <body>
   body: {
     bg: '#0a0c12',
     color: '#e8eaf6',
@@ -17,7 +17,18 @@ window.App = {
     margin: '',
     overflow: '',
     customAttrs: {},  // key-value pairs
+    grid: {
+      enabled: true,
+      cols: 16,
+      rows: 9,
+      gap: 4,
+      showGrid: true,
+    },
   },
+  // stage viewport zoom ('fit' or numeric scale)
+  stageZoom: 'fit',
+  // clipboard for copy/paste in context menu
+  clipboard: null,
   // undo / redo
   history: [],
   historyIndex: -1,
@@ -81,10 +92,23 @@ function duplicateEl(uid) {
     const clone = JSON.parse(JSON.stringify(orig));
     clone.uid = uidMap[u];
     clone.parentUid = clone.parentUid ? (uidMap[clone.parentUid] || clone.parentUid) : clone.parentUid;
-    // offset root element slightly
+    // offset root clone slightly / find nearby free grid slot
     if (u === uid) {
       clone.x = (clone.x || 0) + 30;
       clone.y = (clone.y || 0) + 30;
+      if (clone.gridPos && typeof getGridForParent === 'function') {
+        const g = getGridForParent(clone.parentUid);
+        if (g && g.enabled) {
+          const free = findFreeSlot(clone.parentUid, clone.gridPos.colSpan, clone.gridPos.rowSpan, clone.gridPos.col, clone.gridPos.row);
+          if (free) {
+            clone.gridPos.col = free.col;
+            clone.gridPos.row = free.row;
+          } else {
+            clone.gridPos.col = Math.min(g.cols - clone.gridPos.colSpan + 1, clone.gridPos.col + 1);
+            clone.gridPos.row = Math.min(g.rows - clone.gridPos.rowSpan + 1, clone.gridPos.row + 1);
+          }
+        }
+      }
     }
     App.elements.push(clone);
   });
@@ -174,7 +198,13 @@ function modalConfirm(title, body) {
 const DEFAULT_TEXT_COLOR = '#eef0fa';
 
 /* ── Create a new element descriptor from palette item ── */
-function createElDescriptor(item, x, y, parentUid) {
+function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
+  let defaultGridPos = { col: 1, row: 1, colSpan: 3, rowSpan: 2 };
+  if (typeof computeDefaultGridPos === 'function') {
+    defaultGridPos = computeDefaultGridPos(item, parentUid, gridPosOverride);
+  } else if (gridPosOverride) {
+    defaultGridPos = { ...defaultGridPos, ...gridPosOverride };
+  }
   return {
     uid: uid(),
     tag: item.tag,
@@ -186,12 +216,22 @@ function createElDescriptor(item, x, y, parentUid) {
     alt: '',
     placeholder: '',
     inputType: item.inputType || '',
-    // position (only used when root-level)
+    // position (used when parent grid is disabled)
     x: x || 40,
     y: y || 40,
-    // size
+    // size (used when parent grid is disabled or as initial hint)
     w: item.w || 120,
     h: item.h || 40,
+    // placement within parent's grid (global canvas or parent container div)
+    gridPos: defaultGridPos,
+    // this element's own inner grid (for container elements)
+    grid: {
+      enabled: false,
+      cols: 4,
+      rows: 4,
+      gap: 4,
+      showGrid: true,
+    },
     // style
     color: item.color || DEFAULT_TEXT_COLOR,
     bg: item.bg || '',
@@ -262,7 +302,18 @@ function loadFromStorage() {
     const data = JSON.parse(raw);
     if (data.elements) App.elements = data.elements;
     if (data.nextId) App.nextId = data.nextId;
-    if (data.body) App.body = { ...App.body, ...data.body };
+    if (data.body) {
+      App.body = { ...App.body, ...data.body };
+      App.body.grid = {
+        enabled: true,
+        cols: 16,
+        rows: 9,
+        gap: 4,
+        showGrid: true,
+        ...(data.body.grid || {}),
+      };
+    }
+    if (typeof migrateGridState === 'function') migrateGridState();
     return true;
   } catch (e) {
     console.error('Failed to load state:', e);

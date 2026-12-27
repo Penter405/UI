@@ -28,18 +28,28 @@ function buildPalette() {
         e.dataTransfer.setDragImage(ghost, 0, 0);
         setTimeout(() => ghost.style.display = 'none', 0);
       });
-      // double-click to add at viewport center
+      // double-click to add into selected grid container (or Global Grid) at next free slot
       d.addEventListener('dblclick', () => {
-        const scroll = document.getElementById('canvas-scroll');
-        const cx = scroll.scrollLeft + scroll.clientWidth / 2 - (it.w || 120) / 2;
-        const cy = scroll.scrollTop + scroll.clientHeight / 2 - (it.h || 40) / 2;
-        const desc = createElDescriptor(it, Math.max(20, cx), Math.max(20, cy), null);
+        let targetParent = null;
+        if (App.selected && App.selected !== '__body__') {
+          const sel = findEl(App.selected);
+          if (sel && canBeGridContainer(sel.tag) && sel.grid && sel.grid.enabled) {
+            targetParent = sel.uid;
+          }
+        }
+        const desc = createElDescriptor(it, 40, 40, targetParent);
+        const hits = checkCandidateOverlaps(targetParent, desc.gridPos, desc.uid);
         App.elements.push(desc);
         pushHistory(); saveToStorage();
         refreshCanvas();
         refreshLayers();
         selectElement(desc.uid);
-        toast('Added <' + it.tag + '>');
+        if (hits.length) {
+          toast('⚠ Added <' + it.tag + '> — overlaps ' + hits.map(elShortLabel).join(', '), 'warn');
+        } else {
+          const scopeName = targetParent ? '<' + findEl(targetParent).tag + '>' : 'Global';
+          toast('Added <' + it.tag + '> in ' + scopeName + ' C' + desc.gridPos.col + ':R' + desc.gridPos.row, 'success');
+        }
       });
       items.appendChild(d);
     });
@@ -81,15 +91,18 @@ document.querySelectorAll('.panel-tab').forEach(tab => {
 function refreshLayers() {
   const container = document.getElementById('layers-container');
   container.innerHTML = '';
+  const overlapData = typeof detectOverlaps === 'function' ? detectOverlaps() : { byUid: new Map(), pairs: [] };
 
   // Body node (always shown)
+  const g = App.body.grid || { cols: 16, rows: 9, enabled: true };
   const bodyNode = document.createElement('div');
   bodyNode.className = 'layer-node layer-body-node' + (App.selected === '__body__' ? ' selected' : '');
   bodyNode.dataset.uid = '__body__';
   bodyNode.style.paddingLeft = '8px';
   bodyNode.innerHTML = '<span class="layer-toggle">▼</span>' +
     '<span class="layer-tag">&lt;body&gt;</span>' +
-    '<span class="layer-id-label" style="color:var(--orange)">root</span>';
+    '<span class="layer-id-label" style="color:var(--orange)">16:9</span>' +
+    (g.enabled ? '<span class="layer-grid-badge">' + g.cols + '×' + g.rows + '</span>' : '');
   bodyNode.addEventListener('click', () => selectElement('__body__'));
   // body is drop target for reparenting to root
   bodyNode.addEventListener('dragover', e => { e.preventDefault(); bodyNode.classList.add('drop-target'); });
@@ -98,30 +111,36 @@ function refreshLayers() {
     e.preventDefault(); bodyNode.classList.remove('drop-target');
     const dragUid = e.dataTransfer.getData('application/layer-uid');
     if (!dragUid) return;
-    const d = findEl(dragUid);
-    if (d && d.parentUid) { d.parentUid = null; d.x = 60; d.y = 60; pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers(); }
+    setElGridScope(dragUid, null);
   });
   container.appendChild(bodyNode);
 
   if (App.elements.length === 0) {
-    container.innerHTML += '<p class="layer-empty">No elements yet.<br/>Add from Elements tab.</p>';
+    container.innerHTML += '<p class="layer-empty">No elements yet.<br/>Right-click canvas or add from Elements tab.</p>';
     return;
   }
 
   function renderNode(uid, depth) {
     const desc = findEl(uid);
     if (!desc) return;
+    const isOverlap = overlapData.byUid.has(uid);
+    const hasOwnGrid = desc.grid && desc.grid.enabled && canBeGridContainer(desc.tag);
     const node = document.createElement('div');
-    node.className = 'layer-node' + (App.selected === uid ? ' selected' : '');
+    node.className = 'layer-node'
+      + (App.selected === uid ? ' selected' : '')
+      + (isOverlap ? ' overlap-lit' : '');
     node.dataset.uid = uid;
     node.draggable = true;
     node.style.paddingLeft = (8 + (depth + 1) * 14) + 'px';
     const kids = childrenOf(uid);
     let toggleHtml = '<span class="layer-toggle">' + (kids.length ? '▼' : '·') + '</span>';
     const idLabel = desc.elId ? '#' + desc.elId : (desc.elClass ? '.' + desc.elClass.split(' ')[0] : '');
+    const gridBadge = hasOwnGrid ? '<span class="layer-grid-badge">' + desc.grid.cols + '×' + desc.grid.rows + '</span>' : '';
+    const warnBadge = isOverlap ? '<span class="layer-warn-badge" title="Overlaps sibling element">⚠</span>' : '';
     node.innerHTML = toggleHtml +
       '<span class="layer-tag">&lt;' + desc.tag + '&gt;</span>' +
-      '<span class="layer-id-label">' + idLabel + '</span>' +
+      '<span class="layer-id-label">' + escapeAttr(idLabel) + '</span>' +
+      gridBadge + warnBadge +
       '<span class="layer-actions">' +
         '<button class="layer-act-btn" data-act="dup" title="Duplicate">⧉</button>' +
         '<button class="layer-act-btn" data-act="del" title="Delete">✕</button>' +
@@ -135,23 +154,28 @@ function refreshLayers() {
       }
       selectElement(uid);
     });
+    // right-click on layer opens element context menu
+    node.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openElementContextMenu(e.clientX, e.clientY, uid);
+    });
     // layer drag start
     node.addEventListener('dragstart', e => {
       e.stopPropagation();
       e.dataTransfer.setData('application/layer-uid', uid);
       e.dataTransfer.effectAllowed = 'move';
     });
-    // layer drop target (reparent into this element)
+    // layer drop target (reparent into this element's grid)
     node.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); node.classList.add('drop-target'); });
     node.addEventListener('dragleave', () => node.classList.remove('drop-target'));
     node.addEventListener('drop', e => {
       e.preventDefault(); e.stopPropagation(); node.classList.remove('drop-target');
       const dragUid = e.dataTransfer.getData('application/layer-uid');
       if (!dragUid || dragUid === uid) return;
-      // prevent dropping parent into own child
       if (descendants(dragUid, 999).includes(uid)) { toast('Cannot move into own child', 'warn'); return; }
-      const d = findEl(dragUid);
-      if (d) { d.parentUid = uid; pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers(); toast('Moved into <' + desc.tag + '>', 'success'); }
+      setElGridScope(dragUid, uid);
+      toast('Moved into <' + desc.tag + '>', 'success');
     });
     container.appendChild(node);
     kids.forEach(ch => renderNode(ch.uid, depth + 1));
@@ -182,6 +206,7 @@ function refreshProps() {
     badge.textContent = '<body>';
     elSections.forEach(s => s.style.display = 'none');
     if (bodySection) {
+      ensureGridObjects();
       bodySection.style.display = '';
       document.getElementById('body-bg-color').value = App.body.bg || '#0a0c12';
       document.getElementById('body-bg-text').value = App.body.bg || '';
@@ -189,6 +214,11 @@ function refreshProps() {
       document.getElementById('body-color-text').value = App.body.color || '';
       document.getElementById('body-font-family').value = App.body.fontFamily || '';
       document.getElementById('body-padding').value = App.body.padding || '';
+      document.getElementById('body-grid-enabled').checked = !!App.body.grid.enabled;
+      document.getElementById('body-grid-show').checked = !!App.body.grid.showGrid;
+      document.getElementById('body-grid-cols').value = App.body.grid.cols;
+      document.getElementById('body-grid-rows').value = App.body.grid.rows;
+      document.getElementById('body-grid-gap').value = App.body.grid.gap;
     }
     return;
   }
@@ -203,6 +233,68 @@ function refreshProps() {
   if (!d) return;
   badge.style.display = '';
   badge.textContent = '<' + d.tag + '>';
+
+  // Grid Placement & Elemental Grid section
+  const pGrid = getGridForParent(d.parentUid);
+  const inGrid = !!(pGrid && pGrid.enabled);
+  const scopeSel = document.getElementById('prop-grid-scope');
+  if (scopeSel) {
+    scopeSel.innerHTML = '<option value="">Global Grid (1920×1080)</option>';
+    const blocked = new Set([d.uid, ...descendants(d.uid, 999)]);
+    App.elements.forEach(cand => {
+      if (blocked.has(cand.uid) || !canBeGridContainer(cand.tag)) return;
+      const o = document.createElement('option');
+      o.value = cand.uid;
+      const gTag = cand.grid && cand.grid.enabled ? ' [' + cand.grid.cols + '×' + cand.grid.rows + ']' : ' (enable grid)';
+      o.textContent = '<' + cand.tag + '>' + (cand.elId ? ' #' + cand.elId : '') + gTag;
+      if (cand.uid === d.parentUid) o.selected = true;
+      scopeSel.appendChild(o);
+    });
+  }
+  const posControls = document.getElementById('el-grid-pos-controls');
+  if (posControls) {
+    posControls.style.display = inGrid ? '' : 'none';
+    if (inGrid && d.gridPos) {
+      const colIn = document.getElementById('prop-grid-col');
+      const rowIn = document.getElementById('prop-grid-row');
+      const csIn = document.getElementById('prop-grid-colspan');
+      const rsIn = document.getElementById('prop-grid-rowspan');
+      colIn.max = pGrid.cols; rowIn.max = pGrid.rows;
+      csIn.max = pGrid.cols; rsIn.max = pGrid.rows;
+      colIn.value = d.gridPos.col;
+      rowIn.value = d.gridPos.row;
+      csIn.value = d.gridPos.colSpan;
+      rsIn.value = d.gridPos.rowSpan;
+    }
+  }
+  // Overlap banner for selected element
+  const ovBanner = document.getElementById('prop-overlap-banner');
+  const ovText = document.getElementById('prop-overlap-text');
+  if (ovBanner && ovText) {
+    const ovData = detectOverlaps();
+    const hits = ovData.byUid.get(d.uid) || [];
+    if (hits.length) {
+      ovBanner.style.display = 'flex';
+      ovText.textContent = '⚠ Overlaps with ' + hits.map(id => elShortLabel(findEl(id))).join(', ');
+    } else {
+      ovBanner.style.display = 'none';
+    }
+  }
+  // Own Inner Grid (for container elements)
+  const ownWrap = document.getElementById('el-own-grid-wrap');
+  if (ownWrap) {
+    const allowed = canBeGridContainer(d.tag);
+    ownWrap.style.display = allowed ? '' : 'none';
+    if (allowed) {
+      if (!d.grid) d.grid = { enabled: false, cols: 4, rows: 4, gap: 4, showGrid: true };
+      document.getElementById('prop-own-grid-enabled').checked = !!d.grid.enabled;
+      document.getElementById('prop-own-grid-show').checked = !!d.grid.showGrid;
+      document.getElementById('prop-own-grid-cols').value = d.grid.cols;
+      document.getElementById('prop-own-grid-rows').value = d.grid.rows;
+      document.getElementById('prop-own-grid-gap').value = d.grid.gap;
+      document.getElementById('el-own-grid-opts').style.display = d.grid.enabled ? '' : 'none';
+    }
+  }
 
   // tag select
   const tagSel = document.getElementById('prop-tag');
@@ -429,6 +521,174 @@ function bindProps() {
     pushHistory(); saveToStorage(); refreshCanvas();
   });
 
+  // ── Global Grid bindings (Body panel + Canvas bar) ──
+  function applyGlobalGridChange() {
+    ensureGridObjects();
+    clampChildrenToGrid(null, App.body.grid);
+    pushHistory(); saveToStorage();
+    refreshCanvas(); refreshLayers();
+    if (App.selected === '__body__') refreshProps();
+  }
+  const bge = document.getElementById('body-grid-enabled');
+  if (bge) bge.addEventListener('change', () => { App.body.grid.enabled = bge.checked; applyGlobalGridChange(); });
+  const bgs = document.getElementById('body-grid-show');
+  if (bgs) bgs.addEventListener('change', () => { App.body.grid.showGrid = bgs.checked; saveToStorage(); refreshCanvas(); });
+  const bgc = document.getElementById('body-grid-cols');
+  if (bgc) bgc.addEventListener('change', () => { App.body.grid.cols = clampInt(bgc.value, 1, 48, 16); applyGlobalGridChange(); });
+  const bgr = document.getElementById('body-grid-rows');
+  if (bgr) bgr.addEventListener('change', () => { App.body.grid.rows = clampInt(bgr.value, 1, 48, 9); applyGlobalGridChange(); });
+  const bgg = document.getElementById('body-grid-gap');
+  if (bgg) bgg.addEventListener('change', () => { App.body.grid.gap = clampInt(bgg.value, 0, 48, 4); applyGlobalGridChange(); });
+
+  document.querySelectorAll('[data-global-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [c, r] = btn.dataset.globalPreset.split(',').map(Number);
+      App.body.grid.enabled = true;
+      App.body.grid.cols = c;
+      App.body.grid.rows = r;
+      applyGlobalGridChange();
+      toast('Global Grid → ' + c + '×' + r, 'success');
+    });
+  });
+
+  // Canvas bar controls
+  const toggleBtn = document.getElementById('btn-toggle-grid-lines');
+  if (toggleBtn) toggleBtn.addEventListener('click', () => {
+    App.body.grid.showGrid = !App.body.grid.showGrid;
+    saveToStorage(); refreshCanvas();
+    if (App.selected === '__body__') refreshProps();
+  });
+  const barCols = document.getElementById('bar-grid-cols');
+  if (barCols) barCols.addEventListener('change', () => {
+    App.body.grid.cols = clampInt(barCols.value, 1, 48, 16);
+    applyGlobalGridChange();
+  });
+  const barRows = document.getElementById('bar-grid-rows');
+  if (barRows) barRows.addEventListener('change', () => {
+    App.body.grid.rows = clampInt(barRows.value, 1, 48, 9);
+    applyGlobalGridChange();
+  });
+  const barGap = document.getElementById('bar-grid-gap');
+  if (barGap) barGap.addEventListener('change', () => {
+    App.body.grid.gap = clampInt(barGap.value, 0, 48, 4);
+    applyGlobalGridChange();
+  });
+  const zoomSel = document.getElementById('stage-zoom-select');
+  if (zoomSel) zoomSel.addEventListener('change', () => {
+    App.stageZoom = zoomSel.value;
+    fitStageTo16x9();
+  });
+  const ovBadge = document.getElementById('overlap-badge');
+  if (ovBadge) ovBadge.addEventListener('click', () => jumpToNextOverlap());
+
+  // ── Element Grid Placement bindings ──
+  const scopeSel = document.getElementById('prop-grid-scope');
+  if (scopeSel) scopeSel.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    setElGridScope(App.selected, scopeSel.value || null);
+  });
+  function bindGridPosNum(id, key) {
+    const inp = document.getElementById(id);
+    if (!inp) return;
+    inp.addEventListener('change', () => {
+      if (!App.selected || App.selected === '__body__') return;
+      const d = findEl(App.selected);
+      const g = getGridForParent(d.parentUid);
+      d.gridPos[key] = clampInt(inp.value, 1, 48, d.gridPos[key]);
+      d.gridPos = clampGridPos(d.gridPos, g);
+      const hits = checkCandidateOverlaps(d.parentUid, d.gridPos, d.uid);
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); refreshProps();
+      if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
+    });
+  }
+  bindGridPosNum('prop-grid-col', 'col');
+  bindGridPosNum('prop-grid-row', 'row');
+  bindGridPosNum('prop-grid-colspan', 'colSpan');
+  bindGridPosNum('prop-grid-rowspan', 'rowSpan');
+
+  const autoBtn = document.getElementById('btn-auto-place');
+  if (autoBtn) autoBtn.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') autoPlaceEl(App.selected);
+  });
+
+  // Nudge buttons in right panel
+  const nudgeMap = {
+    'btn-g-left':   () => moveElByGrid(App.selected, -1, 0),
+    'btn-g-up':     () => moveElByGrid(App.selected, 0, -1),
+    'btn-g-down':   () => moveElByGrid(App.selected, 0, 1),
+    'btn-g-right':  () => moveElByGrid(App.selected, 1, 0),
+    'btn-g-wminus': () => resizeElByGrid(App.selected, -1, 0),
+    'btn-g-wplus':  () => resizeElByGrid(App.selected, 1, 0),
+    'btn-g-hminus': () => resizeElByGrid(App.selected, 0, -1),
+    'btn-g-hplus':  () => resizeElByGrid(App.selected, 0, 1),
+  };
+  Object.entries(nudgeMap).forEach(([id, fn]) => {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener('click', () => {
+      if (App.selected && App.selected !== '__body__') fn();
+    });
+  });
+
+  // Own inner (elemental) grid bindings
+  const ownEn = document.getElementById('prop-own-grid-enabled');
+  if (ownEn) ownEn.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (!d.grid) d.grid = { enabled: false, cols: 4, rows: 4, gap: 4, showGrid: true };
+    d.grid.enabled = ownEn.checked;
+    if (d.grid.enabled) clampChildrenToGrid(d.uid, d.grid);
+    pushHistory(); saveToStorage();
+    refreshCanvas(); refreshLayers(); refreshProps();
+  });
+  const ownShow = document.getElementById('prop-own-grid-show');
+  if (ownShow) ownShow.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (!d.grid) return;
+    d.grid.showGrid = ownShow.checked;
+    saveToStorage(); refreshCanvas();
+  });
+  const ownCols = document.getElementById('prop-own-grid-cols');
+  if (ownCols) ownCols.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (!d.grid) return;
+    d.grid.cols = clampInt(ownCols.value, 1, 48, 4);
+    clampChildrenToGrid(d.uid, d.grid);
+    pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers();
+  });
+  const ownRows = document.getElementById('prop-own-grid-rows');
+  if (ownRows) ownRows.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (!d.grid) return;
+    d.grid.rows = clampInt(ownRows.value, 1, 48, 4);
+    clampChildrenToGrid(d.uid, d.grid);
+    pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers();
+  });
+  const ownGap = document.getElementById('prop-own-grid-gap');
+  if (ownGap) ownGap.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (!d.grid) return;
+    d.grid.gap = clampInt(ownGap.value, 0, 48, 4);
+    pushHistory(); saveToStorage(); refreshCanvas();
+  });
+  document.querySelectorAll('[data-el-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!App.selected || App.selected === '__body__') return;
+      const d = findEl(App.selected);
+      if (!d || !canBeGridContainer(d.tag)) return;
+      const [c, r] = btn.dataset.elPreset.split(',').map(Number);
+      d.grid = { ...(d.grid || {}), enabled: true, cols: c, rows: r, gap: d.grid?.gap ?? 4, showGrid: true };
+      clampChildrenToGrid(d.uid, d.grid);
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); refreshProps();
+      toast('<' + d.tag + '> Grid → ' + c + '×' + r, 'success');
+    });
+  });
+
   // size & pos
   function numBind(id, prop) {
     var el = document.getElementById(id);
@@ -545,7 +805,17 @@ function bindToolbar() {
       App.elements = [];
       App.selected = null;
       App.nextId = 1;
-      App.body = { bg: '#0a0c12', color: '#e8eaf6', fontFamily: '', fontSize: '', padding: '', margin: '', overflow: '', customAttrs: {} };
+      App.body = {
+        bg: '#0a0c12',
+        color: '#e8eaf6',
+        fontFamily: '',
+        fontSize: '',
+        padding: '',
+        margin: '',
+        overflow: '',
+        customAttrs: {},
+        grid: { enabled: true, cols: 16, rows: 9, gap: 4, showGrid: true },
+      };
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
       toast('Canvas cleared');
@@ -619,6 +889,36 @@ function bindKeyboard() {
       e.preventDefault();
       const newUid = duplicateEl(App.selected);
       if (newUid) { pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers(); selectElement(newUid); toast('Duplicated'); }
+    }
+    // Ctrl+V paste
+    if (e.key === 'v' && (e.ctrlKey || e.metaKey) && App.clipboard) {
+      e.preventDefault();
+      let parentUid = null;
+      if (App.selected && App.selected !== '__body__') {
+        const sel = findEl(App.selected);
+        if (sel && sel.grid && sel.grid.enabled && canBeGridContainer(sel.tag)) parentUid = sel.uid;
+      }
+      const g = getGridForParent(parentUid);
+      const free = findFreeSlot(parentUid, Math.min(App.clipboard.gridPos?.colSpan || 2, g.cols), Math.min(App.clipboard.gridPos?.rowSpan || 1, g.rows), 1, 1);
+      pasteElementAt(parentUid, free ? free.col : 1, free ? free.row : 1);
+    }
+    // Arrow keys move selected element by 1 grid cell (Shift + Arrow resizes span!)
+    if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key) && App.selected && App.selected !== '__body__') {
+      const d = findEl(App.selected);
+      if (d && isParentGridEnabled(d.parentUid)) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (e.key === 'ArrowLeft')  resizeElByGrid(d.uid, -1, 0);
+          if (e.key === 'ArrowRight') resizeElByGrid(d.uid, 1, 0);
+          if (e.key === 'ArrowUp')    resizeElByGrid(d.uid, 0, -1);
+          if (e.key === 'ArrowDown')  resizeElByGrid(d.uid, 0, 1);
+        } else {
+          if (e.key === 'ArrowLeft')  moveElByGrid(d.uid, -1, 0);
+          if (e.key === 'ArrowRight') moveElByGrid(d.uid, 1, 0);
+          if (e.key === 'ArrowUp')    moveElByGrid(d.uid, 0, -1);
+          if (e.key === 'ArrowDown')  moveElByGrid(d.uid, 0, 1);
+        }
+      }
     }
   });
 }
