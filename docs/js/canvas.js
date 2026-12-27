@@ -449,11 +449,43 @@ function renderElToCanvas(desc, parentDom, overlapData) {
 
   wrap.appendChild(content);
 
-  // resize handle
+  // ── 4 side resize handles (hold top/bottom/left/right side to take more/fewer blocks) ──
+  const resizeHandles = [];
+  const edgeDirs = [
+    ['n', 'Drag top edge to resize rows'],
+    ['s', 'Drag bottom edge to resize rows'],
+    ['w', 'Drag left edge to resize columns'],
+    ['e', 'Drag right edge to resize columns'],
+  ];
+  edgeDirs.forEach(([dir, tip]) => {
+    const eh = document.createElement('div');
+    eh.className = 'el-edge el-edge-' + dir;
+    eh.dataset.dir = dir;
+    eh.title = pl.mode === 'grid' ? tip : tip.replace('rows', 'height').replace('columns', 'width');
+    wrap.appendChild(eh);
+    resizeHandles.push(eh);
+  });
+
+  // ── 4 corner resize handles (bottom-right is the main visible grip) ──
+  [
+    ['nw', 'Drag corner to resize'],
+    ['ne', 'Drag corner to resize'],
+    ['sw', 'Drag corner to resize'],
+  ].forEach(([dir, tip]) => {
+    const ch = document.createElement('div');
+    ch.className = 'el-corner el-corner-' + dir;
+    ch.dataset.dir = dir;
+    ch.title = tip;
+    wrap.appendChild(ch);
+    resizeHandles.push(ch);
+  });
+
   const rh = document.createElement('div');
   rh.className = 'el-resize';
-  rh.title = pl.mode === 'grid' ? 'Drag to resize grid span' : 'Drag to resize (px)';
+  rh.dataset.dir = 'se';
+  rh.title = pl.mode === 'grid' ? 'Drag corner to resize grid span' : 'Drag corner to resize (px)';
   wrap.appendChild(rh);
+  resizeHandles.push(rh);
 
   parentDom.appendChild(wrap);
 
@@ -461,7 +493,7 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   // (Let native mouse selection/typing work inside <input>/<textarea>/<select> on canvas)
   wrap.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
-    if (e.target.classList.contains('el-resize')) return;
+    if (e.target.closest('.el-resize, .el-edge, .el-corner')) return;
     e.stopPropagation();
     selectElement(desc.uid);
     const t = e.target;
@@ -478,13 +510,15 @@ function renderElToCanvas(desc, parentDom, overlapData) {
     openElementContextMenu(e.clientX, e.clientY, desc.uid);
   });
 
-  // ── Resize handle drag ──
-  rh.addEventListener('mousedown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    selectElement(desc.uid);
-    startElementResize(desc, wrap, e);
+  // ── Side & corner resize drag ──
+  resizeHandles.forEach(hEl => {
+    hEl.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      selectElement(desc.uid);
+      startElementResize(desc, wrap, e, hEl.dataset.dir || 'se');
+    });
   });
 
   // ── Drop target for palette drag (skip void elements) ──
@@ -736,15 +770,27 @@ function startElementDrag(desc, wrap, startEvent) {
   document.addEventListener('mouseup', onUp);
 }
 
-/* ── Resize element (Shared Grid, Custom C×R Grid, or px size) ── */
-function startElementResize(desc, wrap, startEvent) {
+/* ── Resize element from ANY side or corner (Shared Grid, Custom C×R Grid, or px size) ── */
+function startElementResize(desc, wrap, startEvent, dir) {
+  dir = dir || 'se';
+  const hasN = dir.includes('n');
+  const hasS = dir.includes('s');
+  const hasW = dir.includes('w');
+  const hasE = dir.includes('e');
+
   const pl = ensureElPlacement(desc);
   const startX = startEvent.clientX;
   const startY = startEvent.clientY;
   const stageEl = document.getElementById('canvas');
   const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+  const origX = pl.offsetX;
+  const origY = pl.offsetY;
   const origW = desc.w || 120;
   const origH = desc.h || 40;
+  const origCol = pl.col;
+  const origRow = pl.row;
+  const origEndCol = pl.col + pl.colSpan - 1;
+  const origEndRow = pl.row + pl.rowSpan - 1;
   const inPx = pl.mode === 'px';
   const customGrid = pl.mode === 'grid' && pl.useCustomGrid;
   const effGrid = getElementEffectiveGrid(desc);
@@ -755,21 +801,63 @@ function startElementResize(desc, wrap, startEvent) {
     ? document.querySelector('.el-wrapper[data-uid="' + desc.parentUid + '"] > .el-content > .canvas-rendered-el')
     : stageEl;
 
+  wrap.classList.add('is-resizing');
+
   function onMove(ev) {
+    const dx = (ev.clientX - startX) / scale;
+    const dy = (ev.clientY - startY) / scale;
+
     if (inPx) {
-      desc.w = Math.max(24, Math.round(origW + (ev.clientX - startX) / scale));
-      desc.h = Math.max(16, Math.round(origH + (ev.clientY - startY) / scale));
-      wrap.style.width = Math.max(16, Math.round(desc.w * scale)) + 'px';
-      wrap.style.height = Math.max(14, Math.round(desc.h * scale)) + 'px';
+      let newX = origX, newY = origY, newW = origW, newH = origH;
+      if (hasE) newW = Math.max(24, Math.round(origW + dx));
+      if (hasS) newH = Math.max(16, Math.round(origH + dy));
+      if (hasW) {
+        const clampedDx = Math.min(origW - 24, Math.max(-origX, Math.round(dx)));
+        newX = origX + clampedDx;
+        newW = origW - clampedDx;
+      }
+      if (hasN) {
+        const clampedDy = Math.min(origH - 16, Math.max(-origY, Math.round(dy)));
+        newY = origY + clampedDy;
+        newH = origH - clampedDy;
+      }
+      pl.offsetX = newX; pl.offsetY = newY;
+      desc.x = newX; desc.y = newY;
+      desc.w = newW; desc.h = newH;
+      wrap.style.left = Math.round(newX * scale) + 'px';
+      wrap.style.top = Math.round(newY * scale) + 'px';
+      wrap.style.width = Math.max(16, Math.round(newW * scale)) + 'px';
+      wrap.style.height = Math.max(14, Math.round(newH * scale)) + 'px';
+      syncPropsPosition();
       syncPropsSize();
     } else if (inGrid && gridDom) {
       const cell = pointToGridCell(ev.clientX, ev.clientY, gridDom, effGrid);
-      const colSpan = clampInt(cell.col - pl.col + 1, 1, effGrid.cols - pl.col + 1, pl.colSpan);
-      const rowSpan = clampInt(cell.row - pl.row + 1, 1, effGrid.rows - pl.row + 1, pl.rowSpan);
-      const cand = { col: pl.col, row: pl.row, colSpan, rowSpan };
+      let left = origCol;
+      let right = origEndCol;
+      let top = origRow;
+      let bottom = origEndRow;
+
+      if (hasE) right = clampInt(cell.col, left, effGrid.cols, right);
+      if (hasW) left = clampInt(cell.col, 1, right, left);
+      if (hasS) bottom = clampInt(cell.row, top, effGrid.rows, bottom);
+      if (hasN) top = clampInt(cell.row, 1, bottom, top);
+
+      const cand = {
+        col: left,
+        row: top,
+        colSpan: right - left + 1,
+        rowSpan: bottom - top + 1,
+      };
       const hits = checkCandidateOverlaps(desc.parentUid, cand, desc.uid, customGrid ? effGrid : null);
-      const label = (hits.length ? '⚠ ' : '') + colSpan + '×' + rowSpan
-        + (hits.length ? ' overlaps ' + hits.map(elShortLabel).join(', ') : '');
+      const dC = cand.colSpan - (origEndCol - origCol + 1);
+      const dR = cand.rowSpan - (origEndRow - origRow + 1);
+      const deltaParts = [];
+      if (dC !== 0) deltaParts.push((dC > 0 ? '+' : '') + dC + ' col');
+      if (dR !== 0) deltaParts.push((dR > 0 ? '+' : '') + dR + ' row');
+      const deltaTxt = deltaParts.length ? (' (' + deltaParts.join(', ') + ')') : '';
+      const label = (hits.length ? '⚠ ' : '') + 'C' + cand.col + ':R' + cand.row + ' · ' + cand.colSpan + '×' + cand.rowSpan + deltaTxt
+        + (hits.length ? ' — overlaps ' + hits.map(elShortLabel).join(', ') : '');
+
       if (customGrid) {
         const pct = customGridPosToPercent({ ...pl, ...cand });
         clearSnapGhosts();
@@ -790,17 +878,24 @@ function startElementResize(desc, wrap, startEvent) {
   function onUp() {
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
+    wrap.classList.remove('is-resizing');
     clearSnapGhosts();
     if (inGrid && lastRect) {
-      clearPinnedSnapshot(pl);
-      pl.col = lastRect.col; pl.row = lastRect.row;
-      pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
-      desc.gridPos = { ...lastRect };
-      const hits = checkCandidateOverlaps(desc.parentUid, desc.gridPos, desc.uid, customGrid ? effGrid : null);
-      pushHistory(); saveToStorage();
-      refreshCanvas(); refreshLayers(); selectElement(desc.uid);
-      if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
-    } else {
+      const changed = lastRect.col !== origCol
+        || lastRect.row !== origRow
+        || lastRect.colSpan !== (origEndCol - origCol + 1)
+        || lastRect.rowSpan !== (origEndRow - origRow + 1);
+      if (changed) {
+        clearPinnedSnapshot(pl);
+        pl.col = lastRect.col; pl.row = lastRect.row;
+        pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
+        desc.gridPos = { ...lastRect };
+        const hits = checkCandidateOverlaps(desc.parentUid, desc.gridPos, desc.uid, customGrid ? effGrid : null);
+        pushHistory(); saveToStorage();
+        refreshCanvas(); refreshLayers(); selectElement(desc.uid);
+        if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
+      }
+    } else if (inPx) {
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); selectElement(desc.uid);
     }

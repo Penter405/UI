@@ -356,8 +356,8 @@ function ensureElPlacement(el) {
   if (pl.mode !== 'px') pl.mode = 'grid';
   if (pl.mode === 'grid') {
     if (pl.useCustomGrid) {
-      pl.cols = clampInt(pl.cols, 1, 48, 3);
-      pl.rows = clampInt(pl.rows, 1, 48, 2);
+      pl.cols = clampInt(pl.cols, 1, 48, pGrid.cols);
+      pl.rows = clampInt(pl.rows, 1, 48, pGrid.rows);
       const clamped = clampGridPos(el.gridPos || pl, { cols: pl.cols, rows: pl.rows });
       pl.col = clamped.col; pl.row = clamped.row;
       pl.colSpan = clamped.colSpan; pl.rowSpan = clamped.rowSpan;
@@ -565,21 +565,58 @@ function setElCustomGrid(uid, useCustom, cols, rows) {
   const d = findEl(uid);
   if (!d) return;
   const pl = ensureElPlacement(d);
+  const pGrid = getGridForParent(d.parentUid);
+  const wasCustom = !!pl.useCustomGrid;
   const curNorm = getNormalizedRect(d);
-  clearPinnedSnapshot(pl);
-  pl.mode = 'grid';
-  pl.useCustomGrid = !!useCustom;
+
   if (useCustom) {
-    pl.cols = clampInt(cols, 1, 48, pl.cols || 3);
-    pl.rows = clampInt(rows, 1, 48, pl.rows || 2);
-    const col = clampInt(Math.round(curNorm.x1 * pl.cols) + 1, 1, pl.cols, 1);
-    const row = clampInt(Math.round(curNorm.y1 * pl.rows) + 1, 1, pl.rows, 1);
-    const colSpan = clampInt(Math.round((curNorm.x2 - curNorm.x1) * pl.cols), 1, pl.cols - col + 1, 1);
-    const rowSpan = clampInt(Math.round((curNorm.y2 - curNorm.y1) * pl.rows), 1, pl.rows - row + 1, 1);
-    pl.col = col; pl.row = row; pl.colSpan = colSpan; pl.rowSpan = rowSpan;
-    d.gridPos = { col, row, colSpan, rowSpan };
+    const targetCols = clampInt(cols, 1, 48, pl.cols || pGrid.cols);
+    const targetRows = clampInt(rows, 1, 48, pl.rows || pGrid.rows);
+    const keepExactParentSlot = !wasCustom && targetCols === pGrid.cols && targetRows === pGrid.rows;
+
+    if (keepExactParentSlot) {
+      // Snapshot the exact latest grid the element was using (including custom tracks if any)
+      const hasCustomTracks = !!(
+        (Array.isArray(pGrid.colTracks) && pGrid.colTracks.length === pGrid.cols) ||
+        (Array.isArray(pGrid.rowTracks) && pGrid.rowTracks.length === pGrid.rows)
+      );
+      if (hasCustomTracks) {
+        pl.pinnedPct = {
+          leftPct: curNorm.x1 * 100,
+          topPct: curNorm.y1 * 100,
+          widthPct: (curNorm.x2 - curNorm.x1) * 100,
+          heightPct: (curNorm.y2 - curNorm.y1) * 100,
+        };
+        pl.savedColTracks = Array.isArray(pGrid.colTracks) ? pGrid.colTracks.slice() : null;
+        pl.savedRowTracks = Array.isArray(pGrid.rowTracks) ? pGrid.rowTracks.slice() : null;
+      } else {
+        clearPinnedSnapshot(pl);
+      }
+      pl.mode = 'grid';
+      pl.useCustomGrid = true;
+      pl.cols = targetCols;
+      pl.rows = targetRows;
+      const clamped = clampGridPos(d.gridPos || pl, { cols: targetCols, rows: targetRows });
+      pl.col = clamped.col; pl.row = clamped.row;
+      pl.colSpan = clamped.colSpan; pl.rowSpan = clamped.rowSpan;
+      d.gridPos = { ...clamped };
+    } else {
+      clearPinnedSnapshot(pl);
+      pl.mode = 'grid';
+      pl.useCustomGrid = true;
+      pl.cols = targetCols;
+      pl.rows = targetRows;
+      const col = clampInt(Math.round(curNorm.x1 * pl.cols) + 1, 1, pl.cols, 1);
+      const row = clampInt(Math.round(curNorm.y1 * pl.rows) + 1, 1, pl.rows, 1);
+      const colSpan = clampInt(Math.round((curNorm.x2 - curNorm.x1) * pl.cols), 1, pl.cols - col + 1, 1);
+      const rowSpan = clampInt(Math.round((curNorm.y2 - curNorm.y1) * pl.rows), 1, pl.rows - row + 1, 1);
+      pl.col = col; pl.row = row; pl.colSpan = colSpan; pl.rowSpan = rowSpan;
+      d.gridPos = { col, row, colSpan, rowSpan };
+    }
   } else {
-    const pGrid = getGridForParent(d.parentUid);
+    clearPinnedSnapshot(pl);
+    pl.mode = 'grid';
+    pl.useCustomGrid = false;
     pl.cols = pGrid.cols; pl.rows = pGrid.rows;
     const col = clampInt(Math.round(curNorm.x1 * pGrid.cols) + 1, 1, pGrid.cols, 1);
     const row = clampInt(Math.round(curNorm.y1 * pGrid.rows) + 1, 1, pGrid.rows, 1);
@@ -1603,8 +1640,8 @@ function openAdjustModal(uid) {
     } else {
       pl.useCustomGrid = useCustom;
       clearPinnedSnapshot(pl);
-      const gCols = useCustom ? clampInt(document.getElementById('adj-gcols').value, 1, 48, 3) : pGrid.cols;
-      const gRows = useCustom ? clampInt(document.getElementById('adj-grows').value, 1, 48, 2) : pGrid.rows;
+      const gCols = useCustom ? clampInt(document.getElementById('adj-gcols').value, 1, 48, pl.cols || pGrid.cols) : pGrid.cols;
+      const gRows = useCustom ? clampInt(document.getElementById('adj-grows').value, 1, 48, pl.rows || pGrid.rows) : pGrid.rows;
       const clamped = clampGridPos({
         col: document.getElementById('adj-col').value,
         row: document.getElementById('adj-row').value,

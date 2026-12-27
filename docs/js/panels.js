@@ -753,7 +753,8 @@ function bindProps() {
     if (!App.selected || App.selected === '__body__') return;
     const d = findEl(App.selected);
     const pl = ensureElPlacement(d);
-    setElCustomGrid(d.uid, true, pl.useCustomGrid ? pl.cols : 3, pl.useCustomGrid ? pl.rows : 2);
+    const pGrid = getGridForParent(d.parentUid);
+    setElCustomGrid(d.uid, true, pl.cols || pGrid.cols, pl.rows || pGrid.rows);
   });
 
   // Own custom grid cols / rows inputs
