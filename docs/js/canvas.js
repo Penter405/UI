@@ -29,12 +29,13 @@ function fitStageTo16x9() {
   sizer.style.width = w + 'px';
   sizer.style.height = h + 'px';
   if (label) label.textContent = Math.round(scale * 100) + '%';
-  // Keep px-mode elements scaled proportionally to the 1920×1080 stage
+  // Keep px-mode elements (including anchor-element chains!) scaled proportionally to 1920×1080
   document.querySelectorAll('.el-wrapper.in-px-mode').forEach(elDom => {
     const d = findEl(elDom.dataset.uid);
     if (!d || !d.placement || d.placement.mode !== 'px') return;
-    elDom.style.left = Math.round(d.placement.offsetX * scale) + 'px';
-    elDom.style.top = Math.round(d.placement.offsetY * scale) + 'px';
+    const rectPx = getElScopeRectPx(d);
+    elDom.style.left = Math.round(rectPx.left * scale) + 'px';
+    elDom.style.top = Math.round(rectPx.top * scale) + 'px';
     elDom.style.width = Math.max(16, Math.round((d.w || 120) * scale)) + 'px';
     elDom.style.height = Math.max(14, Math.round((d.h || 40) * scale)) + 'px';
   });
@@ -318,7 +319,7 @@ function syncCanvasBar() {
   ensureGridObjects();
   const g = App.body.grid;
   const btn = document.getElementById('btn-toggle-grid-lines');
-  if (btn) btn.classList.toggle('active', !!g.showGrid);
+  if (btn) btn.classList.toggle('active', !!(g.enabled && g.showGrid));
   const cIn = document.getElementById('bar-grid-cols');
   const rIn = document.getElementById('bar-grid-rows');
   const gIn = document.getElementById('bar-grid-gap');
@@ -376,12 +377,13 @@ function renderElToCanvas(desc, parentDom, overlapData) {
     wrap.style.width = pct.widthPct + '%';
     wrap.style.height = pct.heightPct + '%';
   } else if (pxMode) {
-    // Convert saved reference px (relative to 1920×1080 stage) into current zoomed canvas px
+    // Convert resolved reference px (respects anchorUid!) into current zoomed canvas px
     const stageEl = document.getElementById('canvas');
     const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+    const rectPx = getElScopeRectPx(desc);
     wrap.style.position = 'absolute';
-    wrap.style.left = Math.round(pl.offsetX * scale) + 'px';
-    wrap.style.top = Math.round(pl.offsetY * scale) + 'px';
+    wrap.style.left = Math.round(rectPx.left * scale) + 'px';
+    wrap.style.top = Math.round(rectPx.top * scale) + 'px';
     wrap.style.width = Math.max(16, Math.round((desc.w || 120) * scale)) + 'px';
     wrap.style.height = Math.max(14, Math.round((desc.h || 40) * scale)) + 'px';
   } else {
@@ -546,14 +548,16 @@ function renderElToCanvas(desc, parentDom, overlapData) {
       if (!data) return;
       try {
         const item = JSON.parse(data);
-        if (canBeGridContainer(desc.tag) && (!desc.grid || !desc.grid.enabled)) {
-          desc.grid = { enabled: true, cols: 4, rows: 4, gap: 4, showGrid: true };
-          toast('Enabled 4×4 inner grid on <' + desc.tag + '>', 'success');
-        }
         const g = getGridForParent(desc.uid);
-        const cell = pointToGridCell(e.clientX, e.clientY, inner, g);
-        const newDesc = createElDescriptor(item, 0, 0, desc.uid, { col: cell.col, row: cell.row });
-        const hits = checkCandidateOverlaps(desc.uid, newDesc.gridPos, newDesc.uid);
+        const useGrid = !!(g && g.enabled);
+        const innerRect = inner.getBoundingClientRect();
+        const stageEl = document.getElementById('canvas');
+        const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+        const dropX = Math.max(0, Math.round((e.clientX - innerRect.left) / scale));
+        const dropY = Math.max(0, Math.round((e.clientY - innerRect.top) / scale));
+        const cell = useGrid ? pointToGridCell(e.clientX, e.clientY, inner, g) : { col: 1, row: 1 };
+        const newDesc = createElDescriptor(item, dropX, dropY, desc.uid, useGrid ? { col: cell.col, row: cell.row } : undefined);
+        const hits = useGrid ? checkCandidateOverlaps(desc.uid, newDesc.gridPos, newDesc.uid) : [];
         App.elements.push(newDesc);
         pushHistory();
         saveToStorage();
@@ -562,8 +566,10 @@ function renderElToCanvas(desc, parentDom, overlapData) {
         selectElement(newDesc.uid);
         if (hits.length) {
           toast('⚠ Added <' + item.tag + '> — overlaps ' + hits.map(elShortLabel).join(', '), 'warn');
-        } else {
+        } else if (useGrid) {
           toast('Added <' + item.tag + '> inside <' + desc.tag + '> at C' + newDesc.gridPos.col + ':R' + newDesc.gridPos.row, 'success');
+        } else {
+          toast('Added <' + item.tag + '> inside <' + desc.tag + '> (' + formatPxOffset(dropX, dropY) + ')', 'success');
         }
       } catch (ex) { console.error('Drop error:', ex); }
     });
@@ -580,8 +586,18 @@ function startElementDrag(desc, wrap, startEvent) {
   const stageEl = document.getElementById('canvas');
   const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
 
-  // Pixel-offset mode: smooth free drag with exact top-left px coordinates!
+  // Pixel-offset mode: smooth free drag relative to anchor element's top-left corner (or parent/Global)!
   if (pl.mode === 'px') {
+    const hasAnchor = !!pl.anchorUid;
+    let baseLeft = 0, baseTop = 0;
+    if (hasAnchor) {
+      const a = findEl(pl.anchorUid);
+      if (a) {
+        const ar = getElScopeRectPx(a);
+        baseLeft = ar.left;
+        baseTop = ar.top;
+      }
+    }
     let dragging = false;
     function onPxMove(ev) {
       const dx = ev.clientX - startX;
@@ -589,14 +605,16 @@ function startElementDrag(desc, wrap, startEvent) {
       if (!dragging && Math.hypot(dx, dy) < 3) return;
       dragging = true;
       wrap.classList.add('is-dragging');
-      pl.offsetX = Math.max(0, Math.round(origOffX + dx / scale));
-      pl.offsetY = Math.max(0, Math.round(origOffY + dy / scale));
+      const nextX = Math.round(origOffX + dx / scale);
+      const nextY = Math.round(origOffY + dy / scale);
+      pl.offsetX = hasAnchor ? nextX : Math.max(0, nextX);
+      pl.offsetY = hasAnchor ? nextY : Math.max(0, nextY);
       desc.x = pl.offsetX;
       desc.y = pl.offsetY;
-      wrap.style.left = Math.round(pl.offsetX * scale) + 'px';
-      wrap.style.top = Math.round(pl.offsetY * scale) + 'px';
+      wrap.style.left = Math.round((baseLeft + pl.offsetX) * scale) + 'px';
+      wrap.style.top = Math.round((baseTop + pl.offsetY) * scale) + 'px';
       const handle = wrap.querySelector(':scope > .el-handle');
-      if (handle) handle.textContent = '<' + desc.tag + '> · ↓' + pl.offsetY + 'px →' + pl.offsetX + 'px';
+      if (handle) handle.textContent = '<' + desc.tag + '> · ' + placementShortBadge(desc);
       syncPropsPosition();
     }
     function onPxUp() {
@@ -808,24 +826,32 @@ function startElementResize(desc, wrap, startEvent, dir) {
     const dy = (ev.clientY - startY) / scale;
 
     if (inPx) {
+      const hasAnchor = !!pl.anchorUid;
+      let baseLeft = 0, baseTop = 0;
+      if (hasAnchor) {
+        const a = findEl(pl.anchorUid);
+        if (a) { const ar = getElScopeRectPx(a); baseLeft = ar.left; baseTop = ar.top; }
+      }
       let newX = origX, newY = origY, newW = origW, newH = origH;
       if (hasE) newW = Math.max(24, Math.round(origW + dx));
       if (hasS) newH = Math.max(16, Math.round(origH + dy));
       if (hasW) {
-        const clampedDx = Math.min(origW - 24, Math.max(-origX, Math.round(dx)));
+        const minDx = hasAnchor ? -Infinity : -origX;
+        const clampedDx = Math.min(origW - 24, Math.max(minDx, Math.round(dx)));
         newX = origX + clampedDx;
         newW = origW - clampedDx;
       }
       if (hasN) {
-        const clampedDy = Math.min(origH - 16, Math.max(-origY, Math.round(dy)));
+        const minDy = hasAnchor ? -Infinity : -origY;
+        const clampedDy = Math.min(origH - 16, Math.max(minDy, Math.round(dy)));
         newY = origY + clampedDy;
         newH = origH - clampedDy;
       }
       pl.offsetX = newX; pl.offsetY = newY;
       desc.x = newX; desc.y = newY;
       desc.w = newW; desc.h = newH;
-      wrap.style.left = Math.round(newX * scale) + 'px';
-      wrap.style.top = Math.round(newY * scale) + 'px';
+      wrap.style.left = Math.round((baseLeft + newX) * scale) + 'px';
+      wrap.style.top = Math.round((baseTop + newY) * scale) + 'px';
       wrap.style.width = Math.max(16, Math.round(newW * scale)) + 'px';
       wrap.style.height = Math.max(14, Math.round(newH * scale)) + 'px';
       syncPropsPosition();
@@ -1056,10 +1082,8 @@ function refreshCanvas() {
   // Render root-level elements
   App.elements.filter(e => !e.parentUid).forEach(e => renderElToCanvas(e, canvas, overlapData));
 
-  // Render overlap warning zones on global grid
-  if (App.body.grid.enabled) {
-    renderOverlapZones(canvas, null, overlapData.pairs);
-  }
+  // Render overlap warning zones on global stage (works in both Grid and Top-Left px mode!)
+  renderOverlapZones(canvas, null, overlapData.pairs);
 
   // Re-apply selection & show selected element's own saved placement grid
   if (App.selected && App.selected !== '__body__') {
@@ -1168,16 +1192,19 @@ document.getElementById('canvas-wrapper').addEventListener('mousedown', e => {
   }
 });
 
-/* ── Canvas right-click on empty Global Grid area ── */
+/* ── Canvas right-click on empty Global area ── */
 const canvasEl = document.getElementById('canvas');
 canvasEl.addEventListener('contextmenu', e => {
   e.preventDefault();
   if (e.target.closest('.el-wrapper')) return;
-  const cell = pointToGridCell(e.clientX, e.clientY, canvasEl, App.body.grid);
-  openCanvasContextMenu(e.clientX, e.clientY, null, cell.col, cell.row);
+  const rect = canvasEl.getBoundingClientRect();
+  const pxX = Math.max(0, Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * STAGE_W));
+  const pxY = Math.max(0, Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * STAGE_H));
+  const cell = App.body.grid.enabled ? pointToGridCell(e.clientX, e.clientY, canvasEl, App.body.grid) : { col: 1, row: 1 };
+  openCanvasContextMenu(e.clientX, e.clientY, null, cell.col, cell.row, pxX, pxY);
 });
 
-/* ── Canvas drop from palette (root-level Global Grid) ── */
+/* ── Canvas drop from palette (root-level Global) ── */
 canvasEl.addEventListener('dragover', e => {
   e.preventDefault();
   if (App.body.grid.enabled && !e.target.closest('.el-wrapper')) {
@@ -1196,11 +1223,12 @@ canvasEl.addEventListener('drop', e => {
   try {
     const item = JSON.parse(data);
     const rect = canvasEl.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * STAGE_W);
-    const y = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * STAGE_H);
-    const cell = pointToGridCell(e.clientX, e.clientY, canvasEl, App.body.grid);
-    const desc = createElDescriptor(item, x, y, null, { col: cell.col, row: cell.row });
-    const hits = checkCandidateOverlaps(null, desc.gridPos, desc.uid);
+    const x = Math.max(0, Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * STAGE_W));
+    const y = Math.max(0, Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * STAGE_H));
+    const useGrid = !!App.body.grid.enabled;
+    const cell = useGrid ? pointToGridCell(e.clientX, e.clientY, canvasEl, App.body.grid) : { col: 1, row: 1 };
+    const desc = createElDescriptor(item, x, y, null, useGrid ? { col: cell.col, row: cell.row } : undefined);
+    const hits = useGrid ? checkCandidateOverlaps(null, desc.gridPos, desc.uid) : [];
     App.elements.push(desc);
     pushHistory();
     saveToStorage();
@@ -1209,8 +1237,10 @@ canvasEl.addEventListener('drop', e => {
     selectElement(desc.uid);
     if (hits.length) {
       toast('⚠ Added <' + item.tag + '> — overlaps ' + hits.map(elShortLabel).join(', '), 'warn');
-    } else {
+    } else if (useGrid) {
       toast('Added <' + item.tag + '> at C' + desc.gridPos.col + ':R' + desc.gridPos.row, 'success');
+    } else {
+      toast('Added <' + item.tag + '> (' + formatPxOffset(x, y) + ')', 'success');
     }
   } catch (ex) { console.error('Canvas drop error:', ex); }
 });

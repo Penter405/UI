@@ -20,7 +20,7 @@ function canBeGridContainer(tag) {
 /* ── Ensure global grid & element grid objects exist ── */
 function ensureGridObjects() {
   if (!App.body.grid) {
-    App.body.grid = { enabled: true, cols: 16, rows: 9, gap: 4, showGrid: true, colTracks: null, rowTracks: null };
+    App.body.grid = { enabled: false, cols: 16, rows: 9, gap: 4, showGrid: true, colTracks: null, rowTracks: null };
   }
   App.body.grid.cols = clampInt(App.body.grid.cols, 1, 48, 16);
   App.body.grid.rows = clampInt(App.body.grid.rows, 1, 48, 9);
@@ -333,6 +333,104 @@ function computeDefaultGridPos(item, parentUid, override) {
   return clampGridPos({ col: 1, row: 1, colSpan, rowSpan }, grid);
 }
 
+/* ── Anchor-element helpers (for "50px left, 100px down from <el>'s top-left corner") ── */
+function wouldCreateAnchorCycle(elUid, candAnchorUid) {
+  if (!candAnchorUid) return false;
+  if (elUid === candAnchorUid) return true;
+  const seen = new Set([elUid]);
+  let cur = findEl(candAnchorUid);
+  while (cur && cur.placement && cur.placement.anchorUid) {
+    const nextUid = cur.placement.anchorUid;
+    if (seen.has(nextUid)) return true;
+    seen.add(nextUid);
+    cur = findEl(nextUid);
+  }
+  return false;
+}
+
+function getValidAnchorElements(el) {
+  if (!el) return [];
+  const pUid = el.parentUid || null;
+  return App.elements.filter(cand =>
+    cand.uid !== el.uid
+    && (cand.parentUid || null) === pUid
+    && !wouldCreateAnchorCycle(el.uid, cand.uid)
+  );
+}
+
+/* Human-readable offset string: e.g. "50px left, 100px down" */
+function formatPxOffset(dx, dy) {
+  const x = Math.round(dx || 0);
+  const y = Math.round(dy || 0);
+  const xStr = x < 0 ? (Math.abs(x) + 'px left') : (x + 'px right');
+  const yStr = y < 0 ? (Math.abs(y) + 'px up') : (y + 'px down');
+  return xStr + ', ' + yStr;
+}
+
+/* Resolve element's exact { left, top, w, h } in its parent scope's reference px space */
+function getElScopeRectPx(el, visited) {
+  if (!el) return { left: 0, top: 0, w: 0, h: 0 };
+  const seen = visited || new Set();
+  if (seen.has(el.uid)) return { left: 0, top: 0, w: el.w || 120, h: el.h || 40 };
+  seen.add(el.uid);
+
+  const pl = ensureElPlacement(el);
+  const ref = getScopeRefSize(el.parentUid);
+  if (pl.mode === 'px') {
+    let baseLeft = 0, baseTop = 0;
+    if (pl.anchorUid) {
+      const anchor = findEl(pl.anchorUid);
+      if (anchor && (anchor.parentUid || null) === (el.parentUid || null)) {
+        const ar = getElScopeRectPx(anchor, seen);
+        baseLeft = ar.left;
+        baseTop = ar.top;
+      }
+    }
+    return {
+      left: Math.round(baseLeft + (pl.offsetX || 0)),
+      top: Math.round(baseTop + (pl.offsetY || 0)),
+      w: el.w || 120,
+      h: el.h || 40,
+    };
+  }
+  const nr = getNormalizedRect(el);
+  return {
+    left: Math.round(nr.x1 * ref.w),
+    top: Math.round(nr.y1 * ref.h),
+    w: Math.max(10, Math.round((nr.x2 - nr.x1) * ref.w)),
+    h: Math.max(10, Math.round((nr.y2 - nr.y1) * ref.h)),
+  };
+}
+
+/* Switch an element's px anchor target WITHOUT visually jumping */
+function setElPxAnchor(uid, newAnchorUid) {
+  const d = findEl(uid);
+  if (!d) return;
+  const pl = ensureElPlacement(d);
+  const normAnchor = newAnchorUid || null;
+  if (normAnchor && wouldCreateAnchorCycle(uid, normAnchor)) {
+    toast('Cannot anchor element to itself or create a loop', 'warn');
+    return;
+  }
+  const curAbs = getElScopeRectPx(d);
+  let baseLeft = 0, baseTop = 0;
+  if (normAnchor) {
+    const a = findEl(normAnchor);
+    if (!a || (a.parentUid || null) !== (d.parentUid || null)) return;
+    const ar = getElScopeRectPx(a);
+    baseLeft = ar.left;
+    baseTop = ar.top;
+  }
+  pl.mode = 'px';
+  pl.anchorUid = normAnchor;
+  pl.offsetX = Math.round(curAbs.left - baseLeft);
+  pl.offsetY = Math.round(curAbs.top - baseTop);
+  d.x = pl.offsetX;
+  d.y = pl.offsetY;
+  pushHistory(); saveToStorage();
+  refreshCanvas(); refreshLayers(); refreshProps();
+}
+
 /* ── Ensure every element has a complete, synced placement object ── */
 function ensureElPlacement(el) {
   if (!el) return null;
@@ -348,12 +446,21 @@ function ensureElPlacement(el) {
       row: gp.row || 1,
       colSpan: gp.colSpan || 2,
       rowSpan: gp.rowSpan || 1,
-      offsetX: Math.max(0, Math.round(el.x || 0)),
-      offsetY: Math.max(0, Math.round(el.y || 0)),
+      anchorUid: null,
+      offsetX: Math.round(el.x || 0),
+      offsetY: Math.round(el.y || 0),
     };
   }
   const pl = el.placement;
   if (pl.mode !== 'px') pl.mode = 'grid';
+  if (pl.anchorUid === undefined) pl.anchorUid = null;
+  // Validate anchor target still exists in same scope and has no cycle
+  if (pl.anchorUid) {
+    const a = findEl(pl.anchorUid);
+    if (!a || (a.parentUid || null) !== (el.parentUid || null) || wouldCreateAnchorCycle(el.uid, pl.anchorUid)) {
+      pl.anchorUid = null;
+    }
+  }
   if (pl.mode === 'grid') {
     if (pl.useCustomGrid) {
       pl.cols = clampInt(pl.cols, 1, 48, pGrid.cols);
@@ -371,8 +478,8 @@ function ensureElPlacement(el) {
       el.gridPos = { ...clamped };
     }
   } else {
-    pl.offsetX = Math.max(0, Math.round(pl.offsetX ?? el.x ?? 0));
-    pl.offsetY = Math.max(0, Math.round(pl.offsetY ?? el.y ?? 0));
+    pl.offsetX = Math.round(Number(pl.offsetX ?? el.x ?? 0)) || 0;
+    pl.offsetY = Math.round(Number(pl.offsetY ?? el.y ?? 0)) || 0;
     el.x = pl.offsetX;
     el.y = pl.offsetY;
   }
@@ -427,7 +534,9 @@ function describePlacement(el) {
     : 'Global (1920×1080)';
 
   if (pl.mode === 'px') {
-    return scopeStr + ' · top-left → down ' + pl.offsetY + 'px, right ' + pl.offsetX + 'px (' + (el.w || 0) + '×' + (el.h || 0) + 'px)';
+    const anchor = pl.anchorUid ? findEl(pl.anchorUid) : null;
+    const targetName = anchor ? elShortLabel(anchor) : (parent ? elShortLabel(parent) : 'Global');
+    return scopeStr + ' · ' + formatPxOffset(pl.offsetX, pl.offsetY) + " from " + targetName + "'s top-left corner (" + (el.w || 0) + '×' + (el.h || 0) + 'px)';
   }
   const gridTag = pl.useCustomGrid
     ? ('own ' + pl.cols + '×' + pl.rows + ' grid')
@@ -441,7 +550,10 @@ function placementShortBadge(el) {
   if (!el) return '';
   const pl = ensureElPlacement(el);
   if (pl.mode === 'px') {
-    return '↓' + pl.offsetY + 'px →' + pl.offsetX + 'px';
+    const xB = pl.offsetX < 0 ? ('←' + Math.abs(pl.offsetX)) : ('→' + pl.offsetX);
+    const yB = pl.offsetY < 0 ? ('↑' + Math.abs(pl.offsetY)) : ('↓' + pl.offsetY);
+    const anchor = pl.anchorUid ? findEl(pl.anchorUid) : null;
+    return (anchor ? 'from ' + elShortLabel(anchor) + ' ' : '') + xB + 'px ' + yB + 'px';
   }
   return (pl.useCustomGrid ? '[' + pl.cols + '×' + pl.rows + '] ' : '')
     + 'C' + pl.col + ':R' + pl.row
@@ -470,8 +582,9 @@ function getNormalizedRect(el) {
   const pl = ensureElPlacement(el);
   if (pl.mode === 'px') {
     const ref = getScopeRefSize(el.parentUid);
-    const x1 = pl.offsetX / ref.w;
-    const y1 = pl.offsetY / ref.h;
+    const abs = getElScopeRectPx(el);
+    const x1 = abs.left / ref.w;
+    const y1 = abs.top / ref.h;
     return {
       x1,
       y1,
@@ -833,8 +946,8 @@ function moveElByGrid(uid, dCol, dRow) {
   if (!d) return;
   const pl = ensureElPlacement(d);
   if (pl.mode === 'px') {
-    pl.offsetX = Math.max(0, pl.offsetX + dCol * 10);
-    pl.offsetY = Math.max(0, pl.offsetY + dRow * 10);
+    pl.offsetX = Math.round((pl.offsetX || 0) + dCol * 10);
+    pl.offsetY = Math.round((pl.offsetY || 0) + dRow * 10);
     d.x = pl.offsetX;
     d.y = pl.offsetY;
     pushHistory(); saveToStorage();
@@ -902,19 +1015,19 @@ function setElGridScope(uid, newParentUid, targetCol, targetRow) {
     return;
   }
   d.parentUid = normParent;
-  if (normParent) {
-    const p = findEl(normParent);
-    if (p && canBeGridContainer(p.tag)) {
-      if (!p.grid) p.grid = { enabled: true, cols: 4, rows: 4, gap: 4, showGrid: true, colTracks: null, rowTracks: null };
-      if (!p.grid.enabled && pl.mode === 'grid' && !pl.useCustomGrid) {
-        p.grid.enabled = true;
-        toast('Enabled ' + p.grid.cols + '×' + p.grid.rows + ' grid on <' + p.tag + '>', 'success');
-      }
-    }
+  pl.anchorUid = null; // reset anchor when moving to a new container
+  const targetGrid = getGridForParent(normParent);
+  if (!targetGrid.enabled && pl.mode === 'grid' && !pl.useCustomGrid) {
+    // Do NOT auto-enable grid on the target div — smoothly switch this element to Top-Left px mode
+    pl.mode = 'px';
+    pl.offsetX = 24;
+    pl.offsetY = 24;
+    d.x = 24;
+    d.y = 24;
   }
   if (pl.mode === 'px') {
-    pl.offsetX = Math.max(0, Math.min(pl.offsetX || 0, 200));
-    pl.offsetY = Math.max(0, Math.min(pl.offsetY || 0, 200));
+    pl.offsetX = Math.max(0, Math.min(pl.offsetX || 24, 240));
+    pl.offsetY = Math.max(0, Math.min(pl.offsetY || 24, 240));
     d.x = pl.offsetX; d.y = pl.offsetY;
   } else {
     const g = pl.useCustomGrid ? { cols: pl.cols, rows: pl.rows } : getGridForParent(normParent);
@@ -1016,26 +1129,33 @@ function findPaletteItem(tag) {
   return { tag, label: tag, w: 180, h: 80 };
 }
 
-function addElementAtGridCell(tag, parentUid, col, row) {
+function addElementAtGridCell(tag, parentUid, col, row, pxX, pxY) {
   const item = findPaletteItem(tag);
-  if (parentUid) {
-    const p = findEl(parentUid);
-    if (p && canBeGridContainer(p.tag)) {
-      if (!p.grid) p.grid = { enabled: true, cols: 4, rows: 4, gap: 4, showGrid: true };
-      if (!p.grid.enabled) p.grid.enabled = true;
-    }
+  const g = getGridForParent(parentUid);
+  const useGrid = !!(g && g.enabled);
+  const x = (pxX !== undefined && pxX !== null) ? Math.round(pxX) : 40;
+  const y = (pxY !== undefined && pxY !== null) ? Math.round(pxY) : 40;
+  const desc = createElDescriptor(item, x, y, parentUid, useGrid ? { col, row } : undefined);
+  if (!useGrid) {
+    desc.placement.mode = 'px';
+    desc.placement.anchorUid = null;
+    desc.placement.offsetX = x;
+    desc.placement.offsetY = y;
+    desc.x = x;
+    desc.y = y;
   }
-  const desc = createElDescriptor(item, 40, 40, parentUid, { col, row });
-  const hits = checkCandidateOverlaps(parentUid, desc.gridPos, desc.uid);
+  const hits = useGrid ? checkCandidateOverlaps(parentUid, desc.gridPos, desc.uid) : [];
   App.elements.push(desc);
   pushHistory(); saveToStorage();
   refreshCanvas(); refreshLayers();
   selectElement(desc.uid);
+  const scopeName = parentUid ? '<' + findEl(parentUid).tag + '>' : 'Global';
   if (hits.length) {
     toast('⚠ Added <' + tag + '> — overlaps ' + hits.map(elShortLabel).join(', '), 'warn');
-  } else {
-    const scopeName = parentUid ? '<' + findEl(parentUid).tag + '>' : 'Global';
+  } else if (useGrid) {
     toast('Added <' + tag + '> in ' + scopeName + ' at C' + desc.gridPos.col + ':R' + desc.gridPos.row, 'success');
+  } else {
+    toast('Added <' + tag + '> in ' + scopeName + ' (' + formatPxOffset(x, y) + ')', 'success');
   }
   return desc;
 }
@@ -1082,12 +1202,13 @@ function positionContextMenu(menu, x, y) {
   menu.style.top  = Math.max(8, Math.min(y, maxY)) + 'px';
 }
 
-function openCanvasContextMenu(clientX, clientY, parentUid, col, row) {
+function openCanvasContextMenu(clientX, clientY, parentUid, col, row, pxX, pxY) {
   const menu = ensureContextMenu();
   const parentEl = parentUid ? findEl(parentUid) : null;
   const g = getGridForParent(parentUid);
-  const scopeLabel = parentEl ? elShortLabel(parentEl) + ' Grid' : 'Global Grid';
-  const cellLabel = 'C' + col + ', R' + row;
+  const gridOn = !!(g && g.enabled);
+  const scopeLabel = parentEl ? elShortLabel(parentEl) : 'Global (1920×1080)';
+  const cellLabel = gridOn ? ('C' + col + ', R' + row) : (Math.round(pxX || 40) + 'px, ' + Math.round(pxY || 40) + 'px');
 
   menu.innerHTML = '';
 
@@ -1096,18 +1217,6 @@ function openCanvasContextMenu(clientX, clientY, parentUid, col, row) {
   hdr.className = 'ctx-header';
   hdr.innerHTML = '<span>' + escapeAttr(scopeLabel) + '</span><span class="ctx-coord">' + cellLabel + '</span>';
   menu.appendChild(hdr);
-
-  // If clicking inside a container that doesn't have grid enabled yet
-  if (parentEl && canBeGridContainer(parentEl.tag) && !g.enabled) {
-    menu.appendChild(ctxItem('⊞ Enable Grid on <' + parentEl.tag + '> (4×4)', '', () => {
-      parentEl.grid = { enabled: true, cols: 4, rows: 4, gap: 4, showGrid: true };
-      pushHistory(); saveToStorage();
-      refreshCanvas(); refreshLayers(); refreshProps();
-      toast('Grid enabled on <' + parentEl.tag + '>', 'success');
-      closeContextMenu();
-    }));
-    menu.appendChild(ctxSep());
-  }
 
   // Quick Add section
   const addLabel = document.createElement('div');
@@ -1123,7 +1232,7 @@ function openCanvasContextMenu(clientX, clientY, parentUid, col, row) {
     b.className = 'ctx-chip';
     b.textContent = '<' + tag + '>';
     b.addEventListener('click', () => {
-      addElementAtGridCell(tag, parentUid, col, row);
+      addElementAtGridCell(tag, parentUid, col, row, pxX, pxY);
       closeContextMenu();
     });
     quickGrid.appendChild(b);
@@ -1131,28 +1240,37 @@ function openCanvasContextMenu(clientX, clientY, parentUid, col, row) {
   menu.appendChild(quickGrid);
 
   // More elements submenu
-  menu.appendChild(ctxSubmenu('＋ More Elements…', buildAllElementsSubmenu(parentUid, col, row)));
+  menu.appendChild(ctxSubmenu('＋ More Elements…', buildAllElementsSubmenu(parentUid, col, row, pxX, pxY)));
 
   // Paste
   if (App.clipboard) {
     menu.appendChild(ctxItem('📋 Paste <' + App.clipboard.tag + '> here', 'Ctrl+V', () => {
-      pasteElementAt(parentUid, col, row);
+      pasteElementAt(parentUid, col, row, pxX, pxY);
       closeContextMenu();
     }));
   }
 
   menu.appendChild(ctxSep());
 
-  // Adjust Grid section
+  // Adjust Grid section (optional — never forced!)
   const adjLabel = document.createElement('div');
   adjLabel.className = 'ctx-section-label';
-  adjLabel.textContent = 'Adjust ' + scopeLabel + ' (' + g.cols + '×' + g.rows + ')';
+  adjLabel.textContent = gridOn
+    ? ('Grid: ' + g.cols + '×' + g.rows)
+    : 'Grid: OFF (Top-Left px mode)';
   menu.appendChild(adjLabel);
 
-  menu.appendChild(ctxItem('⊞ Call Custom Grid (Rows & Cols)…', '', () => {
-    closeContextMenu();
-    openCallGridModal(parentUid, null);
-  }));
+  if (!gridOn && (!parentEl || canBeGridContainer(parentEl.tag))) {
+    menu.appendChild(ctxItem('⊞ Turn ON Grid on ' + scopeLabel + '…', '', () => {
+      closeContextMenu();
+      openCallGridModal(parentUid, null);
+    }));
+  } else {
+    menu.appendChild(ctxItem('⊞ Call Custom Grid (Rows & Cols)…', '', () => {
+      closeContextMenu();
+      openCallGridModal(parentUid, null);
+    }));
+  }
 
   menu.appendChild(ctxItem('＋ Spawn New Grid <div> here…', '', () => {
     closeContextMenu();
@@ -1389,25 +1507,40 @@ function openElementContextMenu(clientX, clientY, uid) {
   positionContextMenu(menu, clientX, clientY);
 }
 
-function pasteElementAt(parentUid, col, row) {
+function pasteElementAt(parentUid, col, row, pxX, pxY) {
   if (!App.clipboard) return;
   const clone = JSON.parse(JSON.stringify(App.clipboard));
   clone.uid = uid();
   clone.parentUid = parentUid || null;
-  if (parentUid) {
-    const p = findEl(parentUid);
-    if (p && canBeGridContainer(p.tag)) {
-      if (!p.grid) p.grid = { enabled: true, cols: 4, rows: 4, gap: 4, showGrid: true };
-      p.grid.enabled = true;
-    }
-  }
   const g = getGridForParent(parentUid);
-  clone.gridPos = clampGridPos({
-    col: col || 1,
-    row: row || 1,
-    colSpan: Math.min(clone.gridPos?.colSpan || 2, g.cols),
-    rowSpan: Math.min(clone.gridPos?.rowSpan || 1, g.rows),
-  }, g);
+  if (g && g.enabled) {
+    clone.gridPos = clampGridPos({
+      col: col || 1,
+      row: row || 1,
+      colSpan: Math.min(clone.gridPos?.colSpan || 1, g.cols),
+      rowSpan: Math.min(clone.gridPos?.rowSpan || 1, g.rows),
+    }, g);
+    clone.placement = {
+      ...(clone.placement || {}),
+      mode: 'grid',
+      useCustomGrid: false,
+      anchorUid: null,
+      cols: g.cols,
+      rows: g.rows,
+      ...clone.gridPos,
+    };
+  } else {
+    const x = (pxX !== undefined && pxX !== null) ? Math.round(pxX) : Math.round((clone.x || 40) + 20);
+    const y = (pxY !== undefined && pxY !== null) ? Math.round(pxY) : Math.round((clone.y || 40) + 20);
+    clone.x = x; clone.y = y;
+    clone.placement = {
+      ...(clone.placement || {}),
+      mode: 'px',
+      anchorUid: null,
+      offsetX: x,
+      offsetY: y,
+    };
+  }
   App.elements.push(clone);
   pushHistory(); saveToStorage();
   refreshCanvas(); refreshLayers();
@@ -1415,7 +1548,7 @@ function pasteElementAt(parentUid, col, row) {
   toast('Pasted <' + clone.tag + '>', 'success');
 }
 
-function buildAllElementsSubmenu(parentUid, col, row) {
+function buildAllElementsSubmenu(parentUid, col, row, pxX, pxY) {
   const wrap = document.createElement('div');
   wrap.className = 'ctx-submenu-list';
   PALETTE.forEach(cat => {
@@ -1430,7 +1563,7 @@ function buildAllElementsSubmenu(parentUid, col, row) {
       b.className = 'ctx-chip';
       b.textContent = '<' + it.tag + '>';
       b.addEventListener('click', () => {
-        addElementAtGridCell(it.tag, parentUid, col, row);
+        addElementAtGridCell(it.tag, parentUid, col, row, pxX, pxY);
         closeContextMenu();
       });
       grid.appendChild(b);
@@ -1547,10 +1680,24 @@ function openAdjustModal(uid) {
       </div>
 
       <div id="adj-px-fields" style="display:none">
-        <p class="px-anchor-hint">From top-left corner of <strong>${escapeAttr(scopeName)}</strong>:</p>
+        <p class="px-anchor-hint">Relative to <strong>top-left corner</strong> of:</p>
+        <select id="adj-px-anchor" class="prop-select" style="width:100%;margin-bottom:8px">
+          <option value="">${escapeAttr(scopeName)} (parent corner)</option>
+          ${getValidAnchorElements(d).map(a => `<option value="${a.uid}"${pl.anchorUid === a.uid ? ' selected' : ''}>${escapeAttr(elShortLabel(a))}</option>`).join('')}
+        </select>
         <div class="adjust-grid-2">
-          <label>Right (X px)<input id="adj-px-x" type="number" min="0" max="4000" value="${pl.offsetX}"></label>
-          <label>Down (Y px)<input id="adj-px-y" type="number" min="0" max="4000" value="${pl.offsetY}"></label>
+          <label>Horizontal
+            <div style="display:flex;gap:4px">
+              <select id="adj-px-xdir" class="prop-select" style="width:66px;padding:4px"><option value="1"${pl.offsetX >= 0 ? ' selected' : ''}>right</option><option value="-1"${pl.offsetX < 0 ? ' selected' : ''}>left</option></select>
+              <input id="adj-px-x" type="number" min="0" max="4000" value="${Math.abs(pl.offsetX || 0)}" style="flex:1;min-width:0">
+            </div>
+          </label>
+          <label>Vertical
+            <div style="display:flex;gap:4px">
+              <select id="adj-px-ydir" class="prop-select" style="width:66px;padding:4px"><option value="1"${pl.offsetY >= 0 ? ' selected' : ''}>down</option><option value="-1"${pl.offsetY < 0 ? ' selected' : ''}>up</option></select>
+              <input id="adj-px-y" type="number" min="0" max="4000" value="${Math.abs(pl.offsetY || 0)}" style="flex:1;min-width:0">
+            </div>
+          </label>
           <label>Width (px)<input id="adj-px-w" type="number" min="10" max="4000" value="${d.w || 120}"></label>
           <label>Height (px)<input id="adj-px-h" type="number" min="10" max="4000" value="${d.h || 40}"></label>
         </div>
@@ -1631,8 +1778,12 @@ function openAdjustModal(uid) {
   document.getElementById('adj-apply').addEventListener('click', () => {
     pl.mode = mode;
     if (mode === 'px') {
-      pl.offsetX = clampInt(document.getElementById('adj-px-x').value, 0, 4000, 0);
-      pl.offsetY = clampInt(document.getElementById('adj-px-y').value, 0, 4000, 0);
+      const aUid = document.getElementById('adj-px-anchor').value || null;
+      pl.anchorUid = (aUid && !wouldCreateAnchorCycle(d.uid, aUid)) ? aUid : null;
+      const xDir = Number(document.getElementById('adj-px-xdir').value) || 1;
+      const yDir = Number(document.getElementById('adj-px-ydir').value) || 1;
+      pl.offsetX = xDir * clampInt(document.getElementById('adj-px-x').value, 0, 4000, 0);
+      pl.offsetY = yDir * clampInt(document.getElementById('adj-px-y').value, 0, 4000, 0);
       d.x = pl.offsetX;
       d.y = pl.offsetY;
       d.w = clampInt(document.getElementById('adj-px-w').value, 10, 4000, d.w || 120);

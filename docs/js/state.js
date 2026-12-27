@@ -18,7 +18,7 @@ window.App = {
     overflow: '',
     customAttrs: {},  // key-value pairs
     grid: {
-      enabled: true,
+      enabled: false,
       cols: 16,
       rows: 9,
       gap: 4,
@@ -209,8 +209,9 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
   }
   const pGrid = typeof getGridForParent === 'function'
     ? getGridForParent(parentUid)
-    : { cols: 16, rows: 9 };
+    : { enabled: false, cols: 16, rows: 9 };
   const useCustom = !!(gridPosOverride && gridPosOverride.useCustomGrid);
+  const startInGrid = !!(pGrid && pGrid.enabled) || useCustom;
   const gCols = useCustom ? (gridPosOverride.cols || pGrid.cols) : pGrid.cols;
   const gRows = useCustom ? (gridPosOverride.rows || pGrid.rows) : pGrid.rows;
   return {
@@ -225,16 +226,16 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
     placeholder: '',
     inputType: item.inputType || '',
     // position (kept in sync with placement.offsetX / offsetY for px mode)
-    x: x || 40,
-    y: y || 40,
+    x: Math.round(x || 40),
+    y: Math.round(y || 40),
     // size (used in px mode or as initial hint)
     w: item.w || 120,
     h: item.h || 40,
     // placement within parent's grid (kept in sync with placement)
     gridPos: defaultGridPos,
-    // element's own saved placement setting (Global/Local + grid/px + own C×R grid + exact position)
+    // element's own saved placement setting (Global/Local + grid/px + anchorUid + signed offset)
     placement: {
-      mode: 'grid',
+      mode: startInGrid ? 'grid' : 'px',
       useCustomGrid: useCustom,
       cols: gCols,
       rows: gRows,
@@ -242,8 +243,9 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
       row: defaultGridPos.row,
       colSpan: defaultGridPos.colSpan,
       rowSpan: defaultGridPos.rowSpan,
-      offsetX: Math.max(0, Math.round(x || 40)),
-      offsetY: Math.max(0, Math.round(y || 40)),
+      anchorUid: null,  // null = parent/Global top-left corner, or uid of a sibling element
+      offsetX: Math.round(x || 40),
+      offsetY: Math.round(y || 40),
     },
     // this element's own inner grid (for container elements)
     grid: {
@@ -328,7 +330,7 @@ function loadFromStorage() {
     if (data.body) {
       App.body = { ...App.body, ...data.body };
       App.body.grid = {
-        enabled: true,
+        enabled: false,
         cols: 16,
         rows: 9,
         gap: 4,

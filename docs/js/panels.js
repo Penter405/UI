@@ -28,27 +28,34 @@ function buildPalette() {
         e.dataTransfer.setDragImage(ghost, 0, 0);
         setTimeout(() => ghost.style.display = 'none', 0);
       });
-      // double-click to add into selected grid container (or Global Grid) at next free slot
+      // double-click to add into selected container (or Global stage)
       d.addEventListener('dblclick', () => {
         let targetParent = null;
         if (App.selected && App.selected !== '__body__') {
           const sel = findEl(App.selected);
-          if (sel && canBeGridContainer(sel.tag) && sel.grid && sel.grid.enabled) {
+          if (sel && canBeGridContainer(sel.tag)) {
             targetParent = sel.uid;
           }
         }
-        const desc = createElDescriptor(it, 40, 40, targetParent);
-        const hits = checkCandidateOverlaps(targetParent, desc.gridPos, desc.uid);
+        const g = getGridForParent(targetParent);
+        const useGrid = !!(g && g.enabled);
+        const count = childrenOf(targetParent).length;
+        const startX = 40 + (count % 8) * 30;
+        const startY = 40 + (count % 8) * 30;
+        const desc = createElDescriptor(it, startX, startY, targetParent);
+        const hits = useGrid ? checkCandidateOverlaps(targetParent, desc.gridPos, desc.uid) : [];
         App.elements.push(desc);
         pushHistory(); saveToStorage();
         refreshCanvas();
         refreshLayers();
         selectElement(desc.uid);
+        const scopeName = targetParent ? '<' + findEl(targetParent).tag + '>' : 'Global';
         if (hits.length) {
           toast('⚠ Added <' + it.tag + '> — overlaps ' + hits.map(elShortLabel).join(', '), 'warn');
-        } else {
-          const scopeName = targetParent ? '<' + findEl(targetParent).tag + '>' : 'Global';
+        } else if (useGrid) {
           toast('Added <' + it.tag + '> in ' + scopeName + ' C' + desc.gridPos.col + ':R' + desc.gridPos.row, 'success');
+        } else {
+          toast('Added <' + it.tag + '> in ' + scopeName + ' (' + formatPxOffset(startX, startY) + ')', 'success');
         }
       });
       items.appendChild(d);
@@ -321,14 +328,28 @@ function refreshProps() {
       pctEl.textContent = 'Left ' + r1(nr.x1) + '% · Top ' + r1(nr.y1) + '% · W ' + r1(nr.x2 - nr.x1) + '% · H ' + r1(nr.y2 - nr.y1) + '%';
     }
   } else {
-    const anch = document.getElementById('px-anchor-parent');
-    if (anch) anch.textContent = isLocal ? elShortLabel(findEl(d.parentUid)) : 'Global (1920×1080)';
+    const anchSel = document.getElementById('prop-px-anchor');
+    if (anchSel) {
+      const parentName = isLocal ? elShortLabel(findEl(d.parentUid)) : 'Global (1920×1080)';
+      anchSel.innerHTML = '<option value="">' + escapeAttr(parentName) + ' top-left</option>';
+      getValidAnchorElements(d).forEach(cand => {
+        const o = document.createElement('option');
+        o.value = cand.uid;
+        o.textContent = elShortLabel(cand) + ' top-left';
+        if (pl.anchorUid === cand.uid) o.selected = true;
+        anchSel.appendChild(o);
+      });
+    }
+    const xDir = document.getElementById('prop-px-x-dir');
+    const yDir = document.getElementById('prop-px-y-dir');
     const pxX = document.getElementById('prop-px-x');
     const pxY = document.getElementById('prop-px-y');
     const pxW = document.getElementById('prop-px-w');
     const pxH = document.getElementById('prop-px-h');
-    if (pxX) pxX.value = pl.offsetX;
-    if (pxY) pxY.value = pl.offsetY;
+    if (xDir) xDir.value = (pl.offsetX || 0) < 0 ? '-1' : '1';
+    if (yDir) yDir.value = (pl.offsetY || 0) < 0 ? '-1' : '1';
+    if (pxX) pxX.value = Math.abs(Math.round(pl.offsetX || 0));
+    if (pxY) pxY.value = Math.abs(Math.round(pl.offsetY || 0));
     if (pxW) pxW.value = d.w || 120;
     if (pxH) pxH.value = d.h || 40;
   }
@@ -476,10 +497,14 @@ function syncPropsPosition() {
   const d = findEl(App.selected);
   if (!d) return;
   const pl = ensureElPlacement(d);
+  const xDir = document.getElementById('prop-px-x-dir');
+  const yDir = document.getElementById('prop-px-y-dir');
   const pxX = document.getElementById('prop-px-x');
   const pxY = document.getElementById('prop-px-y');
-  if (pxX) pxX.value = pl.offsetX;
-  if (pxY) pxY.value = pl.offsetY;
+  if (xDir) xDir.value = (pl.offsetX || 0) < 0 ? '-1' : '1';
+  if (yDir) yDir.value = (pl.offsetY || 0) < 0 ? '-1' : '1';
+  if (pxX) pxX.value = Math.abs(Math.round(pl.offsetX || 0));
+  if (pxY) pxY.value = Math.abs(Math.round(pl.offsetY || 0));
   const l = document.getElementById('prop-left');
   const t = document.getElementById('prop-top');
   if (l) l.value = d.x;
@@ -642,7 +667,13 @@ function bindProps() {
     if (App.selected === '__body__') refreshProps();
   }
   const bge = document.getElementById('body-grid-enabled');
-  if (bge) bge.addEventListener('change', () => { App.body.grid.enabled = bge.checked; applyGlobalGridChange(); });
+  if (bge) bge.addEventListener('change', () => {
+    if (App.body.grid.enabled && !bge.checked) {
+      pinChildrenToCurrentGrid(null, App.body.grid);
+    }
+    App.body.grid.enabled = bge.checked;
+    applyGlobalGridChange();
+  });
   const bgs = document.getElementById('body-grid-show');
   if (bgs) bgs.addEventListener('change', () => { App.body.grid.showGrid = bgs.checked; saveToStorage(); refreshCanvas(); });
   const bgc = document.getElementById('body-grid-cols');
@@ -682,9 +713,16 @@ function bindProps() {
   // Canvas bar controls
   const toggleBtn = document.getElementById('btn-toggle-grid-lines');
   if (toggleBtn) toggleBtn.addEventListener('click', () => {
-    App.body.grid.showGrid = !App.body.grid.showGrid;
-    saveToStorage(); refreshCanvas();
-    if (App.selected === '__body__') refreshProps();
+    if (!App.body.grid.enabled) {
+      App.body.grid.enabled = true;
+      App.body.grid.showGrid = true;
+      toast('Global Grid ON (' + App.body.grid.cols + '×' + App.body.grid.rows + ')', 'success');
+    } else {
+      pinChildrenToCurrentGrid(null, App.body.grid);
+      App.body.grid.enabled = false;
+      toast('Global Grid OFF (existing elements kept in place)');
+    }
+    applyGlobalGridChange();
   });
   const barCols = document.getElementById('bar-grid-cols');
   if (barCols) barCols.addEventListener('change', () => {
@@ -804,22 +842,46 @@ function bindProps() {
   bindGridPosNum('prop-grid-colspan', 'colSpan');
   bindGridPosNum('prop-grid-rowspan', 'rowSpan');
 
-  // Top-left px offset bindings
-  function bindPxNum(id, handler) {
+  // Top-left px offset & anchor-element bindings
+  const anchSel = document.getElementById('prop-px-anchor');
+  if (anchSel) anchSel.addEventListener('change', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    setElPxAnchor(App.selected, anchSel.value || null);
+  });
+
+  function applyPxOffsetFromInputs() {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    const pl = ensureElPlacement(d);
+    const xDir = Number(document.getElementById('prop-px-x-dir')?.value) || 1;
+    const yDir = Number(document.getElementById('prop-px-y-dir')?.value) || 1;
+    const xMag = clampInt(document.getElementById('prop-px-x')?.value, 0, 4000, 0);
+    const yMag = clampInt(document.getElementById('prop-px-y')?.value, 0, 4000, 0);
+    pl.offsetX = xDir * xMag;
+    pl.offsetY = yDir * yMag;
+    d.x = pl.offsetX;
+    d.y = pl.offsetY;
+    pushHistory(); saveToStorage();
+    refreshCanvas(); refreshLayers(); refreshProps();
+  }
+  ['prop-px-x-dir', 'prop-px-y-dir', 'prop-px-x', 'prop-px-y'].forEach(id => {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('change', applyPxOffsetFromInputs);
+  });
+
+  function bindPxSize(id, key) {
     const inp = document.getElementById(id);
     if (!inp) return;
     inp.addEventListener('change', () => {
       if (!App.selected || App.selected === '__body__') return;
       const d = findEl(App.selected);
-      handler(d, ensureElPlacement(d), clampInt(inp.value, 0, 4000, 0));
+      d[key] = clampInt(inp.value, 10, 4000, key === 'w' ? 120 : 40);
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
     });
   }
-  bindPxNum('prop-px-x', (d, pl, v) => { pl.offsetX = v; d.x = v; });
-  bindPxNum('prop-px-y', (d, pl, v) => { pl.offsetY = v; d.y = v; });
-  bindPxNum('prop-px-w', (d, pl, v) => { d.w = Math.max(10, v); });
-  bindPxNum('prop-px-h', (d, pl, v) => { d.h = Math.max(10, v); });
+  bindPxSize('prop-px-w', 'w');
+  bindPxSize('prop-px-h', 'h');
 
   const autoBtn = document.getElementById('btn-auto-place');
   if (autoBtn) autoBtn.addEventListener('click', () => {
@@ -1028,7 +1090,7 @@ function bindToolbar() {
         margin: '',
         overflow: '',
         customAttrs: {},
-        grid: { enabled: true, cols: 16, rows: 9, gap: 4, showGrid: true, colTracks: null, rowTracks: null },
+        grid: { enabled: false, cols: 16, rows: 9, gap: 4, showGrid: true, colTracks: null, rowTracks: null },
       };
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();

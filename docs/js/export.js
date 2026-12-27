@@ -71,6 +71,10 @@ function buildCSS(classMap) {
     bodyRules.push('width: 100%');
     bodyRules.push('aspect-ratio: 16 / 9');
     bodyRules.push('min-height: 100vh');
+  } else {
+    bodyRules.push('position: relative');
+    bodyRules.push('width: 100%');
+    bodyRules.push('min-height: 100vh');
   }
   if (bodyRules.length) {
     css += 'body {\n  ' + bodyRules.join(';\n  ') + ';\n}\n\n';
@@ -110,9 +114,12 @@ function buildCSS(classMap) {
       rules.push('width: ' + r2(pct.widthPct) + '%');
       rules.push('height: ' + r2(pct.heightPct) + '%');
     } else if (pxMode) {
+      const rectPx = typeof getElScopeRectPx === 'function'
+        ? getElScopeRectPx(d)
+        : { left: pl.offsetX, top: pl.offsetY, w: d.w, h: d.h };
       rules.push('position: absolute');
-      rules.push('left: ' + pl.offsetX + 'px');
-      rules.push('top: ' + pl.offsetY + 'px');
+      rules.push('left: ' + rectPx.left + 'px');
+      rules.push('top: ' + rectPx.top + 'px');
       rules.push('width: ' + d.w + 'px');
       rules.push('height: ' + d.h + 'px');
     } else {
