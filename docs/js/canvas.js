@@ -16,7 +16,7 @@ function fitStageTo16x9() {
 
   let scale;
   if (!App.stageZoom || App.stageZoom === 'fit') {
-    const pad = 40;
+    const pad = 64; // leave room for top/left track rulers
     const availW = Math.max(240, scroll.clientWidth - pad);
     const availH = Math.max(135, scroll.clientHeight - pad);
     scale = Math.min(availW / STAGE_W, availH / STAGE_H);
@@ -29,6 +29,16 @@ function fitStageTo16x9() {
   sizer.style.width = w + 'px';
   sizer.style.height = h + 'px';
   if (label) label.textContent = Math.round(scale * 100) + '%';
+  // Keep px-mode elements scaled proportionally to the 1920×1080 stage
+  document.querySelectorAll('.el-wrapper.in-px-mode').forEach(elDom => {
+    const d = findEl(elDom.dataset.uid);
+    if (!d || !d.placement || d.placement.mode !== 'px') return;
+    elDom.style.left = Math.round(d.placement.offsetX * scale) + 'px';
+    elDom.style.top = Math.round(d.placement.offsetY * scale) + 'px';
+    elDom.style.width = Math.max(16, Math.round((d.w || 120) * scale)) + 'px';
+    elDom.style.height = Math.max(14, Math.round((d.h || 40) * scale)) + 'px';
+  });
+  renderTrackRulers();
 }
 
 /* ── Build a CSS Grid overlay showing dashed cells & edge coordinates ── */
@@ -37,11 +47,11 @@ function createGridOverlay(grid, isLocal) {
   ov.className = 'grid-overlay' + (isLocal ? ' is-local' : '');
   const cols = clampInt(grid.cols, 1, 48, 16);
   const rows = clampInt(grid.rows, 1, 48, 9);
-  ov.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
-  ov.style.gridTemplateRows = 'repeat(' + rows + ', 1fr)';
+  ov.style.gridTemplateColumns = gridTemplateCSS(grid, 'col');
+  ov.style.gridTemplateRows = gridTemplateCSS(grid, 'row');
   ov.style.gap = (clampInt(grid.gap, 0, 48, 4)) + 'px';
 
-  // Skip dense number clutter if > 600 cells
+  // Skip dense number clutter if > 320 cells
   const showAllCoords = cols * rows <= 320;
   for (let r = 1; r <= rows; r++) {
     for (let c = 1; c <= cols; c++) {
@@ -59,6 +69,148 @@ function createGridOverlay(grid, isLocal) {
     }
   }
   return ov;
+}
+
+/* ── Render interactive Column & Row rulers around the 16:9 stage ── */
+function renderTrackRulers() {
+  const colRuler = document.getElementById('col-ruler');
+  const rowRuler = document.getElementById('row-ruler');
+  const corner = document.getElementById('ruler-corner');
+  const canvas = document.getElementById('canvas');
+  if (!colRuler || !rowRuler || !canvas) return;
+
+  const g = App.body.grid;
+  const show = !!(g && g.enabled && g.showGrid);
+  const frame = document.getElementById('stage-frame');
+  if (frame) {
+    frame.style.gridTemplateColumns = show ? '38px auto' : '0 auto';
+    frame.style.gridTemplateRows = show ? '22px auto' : '0 auto';
+  }
+  colRuler.style.display = show ? 'grid' : 'none';
+  rowRuler.style.display = show ? 'grid' : 'none';
+  if (corner) corner.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+
+  const cs = window.getComputedStyle(canvas);
+  colRuler.style.paddingLeft = cs.paddingLeft;
+  colRuler.style.paddingRight = cs.paddingRight;
+  rowRuler.style.paddingTop = cs.paddingTop;
+  rowRuler.style.paddingBottom = cs.paddingBottom;
+
+  const cStr = gridTemplateCSS(g, 'col');
+  const rStr = gridTemplateCSS(g, 'row');
+  const gapPx = clampInt(g.gap, 0, 48, 4);
+  const cTracks = getEffectiveTracks(g, 'col');
+  const rTracks = getEffectiveTracks(g, 'row');
+  const cPcts = trackPercentages(cTracks, STAGE_W);
+  const rPcts = trackPercentages(rTracks, STAGE_H);
+
+  // Column ruler
+  colRuler.innerHTML = '';
+  colRuler.style.gridTemplateColumns = cStr;
+  colRuler.style.columnGap = gapPx + 'px';
+  cTracks.forEach((tr, i) => {
+    const hdr = document.createElement('div');
+    hdr.className = 'ruler-cell';
+    hdr.title = 'Column C' + (i + 1) + ' (' + tr + ') — Right-click to insert/split/delete, drag edge to resize';
+    const pctNum = Math.round(cPcts[i]);
+    hdr.textContent = g.cols <= 18 ? ('C' + (i + 1) + ' ' + pctNum + '%') : ('C' + (i + 1));
+    hdr.addEventListener('contextmenu', e => {
+      e.preventDefault(); e.stopPropagation();
+      openTrackContextMenu(e.clientX, e.clientY, null, 'col', i + 1);
+    });
+    hdr.addEventListener('dblclick', () => openCallGridModal(null, null));
+
+    if (i < cTracks.length - 1) {
+      const div = document.createElement('div');
+      div.className = 'ruler-divider col-div';
+      div.title = 'Drag to resize C' + (i + 1) + ' / C' + (i + 2);
+      div.addEventListener('mousedown', e => startTrackDividerDrag(e, null, 'col', i));
+      hdr.appendChild(div);
+    }
+    colRuler.appendChild(hdr);
+  });
+
+  // Row ruler
+  rowRuler.innerHTML = '';
+  rowRuler.style.gridTemplateRows = rStr;
+  rowRuler.style.rowGap = gapPx + 'px';
+  rTracks.forEach((tr, i) => {
+    const hdr = document.createElement('div');
+    hdr.className = 'ruler-cell';
+    hdr.title = 'Row R' + (i + 1) + ' (' + tr + ') — Right-click to insert/split/delete, drag edge to resize';
+    const pctNum = Math.round(rPcts[i]);
+    hdr.textContent = g.rows <= 16 ? ('R' + (i + 1) + ' ' + pctNum + '%') : ('R' + (i + 1));
+    hdr.addEventListener('contextmenu', e => {
+      e.preventDefault(); e.stopPropagation();
+      openTrackContextMenu(e.clientX, e.clientY, null, 'row', i + 1);
+    });
+    hdr.addEventListener('dblclick', () => openCallGridModal(null, null));
+
+    if (i < rTracks.length - 1) {
+      const div = document.createElement('div');
+      div.className = 'ruler-divider row-div';
+      div.title = 'Drag to resize R' + (i + 1) + ' / R' + (i + 2);
+      div.addEventListener('mousedown', e => startTrackDividerDrag(e, null, 'row', i));
+      hdr.appendChild(div);
+    }
+    rowRuler.appendChild(hdr);
+  });
+}
+
+/* ── Drag a column or row ruler divider to resize adjacent track % live ── */
+function startTrackDividerDrag(startEvent, parentUid, axis, index0) {
+  startEvent.preventDefault();
+  startEvent.stopPropagation();
+  const isCol = axis === 'col';
+  const gridDom = parentUid
+    ? document.querySelector('.el-wrapper[data-uid="' + parentUid + '"] > .el-content > .canvas-rendered-el')
+    : document.getElementById('canvas');
+  if (!gridDom) return;
+
+  const grid = getGridForParent(parentUid);
+  const cs = window.getComputedStyle(gridDom);
+  const sizesPx = parseComputedTracksPx(isCol ? cs.gridTemplateColumns : cs.gridTemplateRows);
+  if (sizesPx.length !== (isCol ? grid.cols : grid.rows)) return;
+
+  const totalPx = Math.max(1, sizesPx.reduce((a, b) => a + b, 0));
+  const startCoord = isCol ? startEvent.clientX : startEvent.clientY;
+  const origA = sizesPx[index0];
+  const origB = sizesPx[index0 + 1];
+  const minPx = 18;
+  const pctArr = sizesPx.map(px => (px / totalPx) * 100);
+
+  function onMove(ev) {
+    const delta = (isCol ? ev.clientX : ev.clientY) - startCoord;
+    const newA = Math.max(minPx, Math.min(origA + origB - minPx, origA + delta));
+    const newB = (origA + origB) - newA;
+    pctArr[index0] = (newA / totalPx) * 100;
+    pctArr[index0 + 1] = (newB / totalPx) * 100;
+    const formatted = pctArr.map(p => (Math.round(p * 10) / 10) + '%');
+    if (isCol) {
+      grid.colTracks = formatted;
+      gridDom.style.gridTemplateColumns = formatted.join(' ');
+    } else {
+      grid.rowTracks = formatted;
+      gridDom.style.gridTemplateRows = formatted.join(' ');
+    }
+    const ov = gridDom.querySelector(':scope > .grid-overlay');
+    if (ov) {
+      if (isCol) ov.style.gridTemplateColumns = formatted.join(' ');
+      else ov.style.gridTemplateRows = formatted.join(' ');
+    }
+    renderTrackRulers();
+  }
+
+  function onUp() {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    pushHistory(); saveToStorage();
+    refreshCanvas(); refreshProps();
+  }
+
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
 }
 
 /* ── Helper: build live snap ghost placed inside a grid container ── */
@@ -83,14 +235,22 @@ function clearSnapGhosts() {
   document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
 }
 
-/* ── Helper: render overlap zone stripes inside a grid container DOM ── */
+/* ── Helper: render overlap zone stripes inside a grid/container DOM ── */
 function renderOverlapZones(gridDom, parentUid, pairs) {
-  const scoped = pairs.filter(p => (p.parentUid || null) === (parentUid || null) && p.rect);
+  const scoped = pairs.filter(p => (p.parentUid || null) === (parentUid || null) && (p.rect || p.normRect));
   scoped.forEach(p => {
     const z = document.createElement('div');
     z.className = 'grid-overlap-zone';
-    z.style.gridColumn = p.rect.col + ' / span ' + p.rect.colSpan;
-    z.style.gridRow = p.rect.row + ' / span ' + p.rect.rowSpan;
+    if (p.normRect) {
+      z.style.position = 'absolute';
+      z.style.left = p.normRect.leftPct + '%';
+      z.style.top = p.normRect.topPct + '%';
+      z.style.width = p.normRect.widthPct + '%';
+      z.style.height = p.normRect.heightPct + '%';
+    } else if (p.rect) {
+      z.style.gridColumn = p.rect.col + ' / span ' + p.rect.colSpan;
+      z.style.gridRow = p.rect.row + ' / span ' + p.rect.rowSpan;
+    }
     const tag = document.createElement('span');
     tag.textContent = '⚠ Overlap';
     z.appendChild(tag);
@@ -141,8 +301,8 @@ function applyBodyStyles() {
   if (b.grid.enabled) {
     canvas.classList.add('is-grid');
     canvas.style.display = 'grid';
-    canvas.style.gridTemplateColumns = 'repeat(' + b.grid.cols + ', 1fr)';
-    canvas.style.gridTemplateRows = 'repeat(' + b.grid.rows + ', 1fr)';
+    canvas.style.gridTemplateColumns = gridTemplateCSS(b.grid, 'col');
+    canvas.style.gridTemplateRows = gridTemplateCSS(b.grid, 'row');
     canvas.style.gap = (b.grid.gap || 0) + 'px';
   } else {
     canvas.classList.remove('is-grid');
@@ -184,25 +344,46 @@ function updateOverlapBadge(overlapData) {
 
 /* ── Render one element onto the canvas ── */
 function renderElToCanvas(desc, parentDom, overlapData) {
+  const pl = ensureElPlacement(desc);
   const parentGrid = getGridForParent(desc.parentUid);
-  const inGrid = !!(parentGrid && parentGrid.enabled);
+  const sharedGrid = isElUsingSharedParentGrid(desc);
+  const customGrid = pl.mode === 'grid' && pl.useCustomGrid;
+  const pxMode = pl.mode === 'px';
   const ownGridEnabled = !!(desc.grid && desc.grid.enabled && canBeGridContainer(desc.tag));
   const overlaps = overlapData ? (overlapData.byUid.get(desc.uid) || []) : [];
 
   const wrap = document.createElement('div');
   wrap.className = 'el-wrapper'
     + (desc.parentUid ? ' is-child' : '')
-    + (inGrid ? ' in-grid' : '')
+    + (sharedGrid ? ' in-grid' : '')
+    + (customGrid ? ' in-custom-grid' : '')
+    + (pxMode ? ' in-px-mode' : '')
     + (ownGridEnabled ? ' is-grid-container' : '')
     + (overlaps.length ? ' has-overlap' : '');
   wrap.dataset.uid = desc.uid;
   if (TABLE_TAGS.includes(desc.tag)) wrap.dataset.tableEl = desc.tag;
 
-  if (inGrid) {
+  if (sharedGrid) {
     const gp = clampGridPos(desc.gridPos || { col: 1, row: 1, colSpan: 2, rowSpan: 1 }, parentGrid);
     desc.gridPos = gp;
     wrap.style.gridColumn = gp.col + ' / span ' + gp.colSpan;
     wrap.style.gridRow = gp.row + ' / span ' + gp.rowSpan;
+  } else if (customGrid) {
+    const pct = customGridPosToPercent(pl);
+    wrap.style.position = 'absolute';
+    wrap.style.left = pct.leftPct + '%';
+    wrap.style.top = pct.topPct + '%';
+    wrap.style.width = pct.widthPct + '%';
+    wrap.style.height = pct.heightPct + '%';
+  } else if (pxMode) {
+    // Convert saved reference px (relative to 1920×1080 stage) into current zoomed canvas px
+    const stageEl = document.getElementById('canvas');
+    const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+    wrap.style.position = 'absolute';
+    wrap.style.left = Math.round(pl.offsetX * scale) + 'px';
+    wrap.style.top = Math.round(pl.offsetY * scale) + 'px';
+    wrap.style.width = Math.max(16, Math.round((desc.w || 120) * scale)) + 'px';
+    wrap.style.height = Math.max(14, Math.round((desc.h || 40) * scale)) + 'px';
   } else {
     if (!desc.parentUid) {
       wrap.style.left = desc.x + 'px';
@@ -218,14 +399,12 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   }
   if (desc.zIndex !== '' && desc.zIndex !== undefined) wrap.style.zIndex = desc.zIndex;
 
-  // handle bar
+  // handle bar — displays saved placement clearly!
   const handle = document.createElement('div');
   handle.className = 'el-handle';
-  const coordTxt = inGrid
-    ? ' C' + desc.gridPos.col + ':R' + desc.gridPos.row + ' ' + desc.gridPos.colSpan + '×' + desc.gridPos.rowSpan
-    : '';
   const gridTag = ownGridEnabled ? ' ⊞' + desc.grid.cols + '×' + desc.grid.rows : '';
-  handle.textContent = '<' + desc.tag + '>' + (desc.elId ? ' #' + desc.elId : '') + coordTxt + gridTag;
+  handle.textContent = '<' + desc.tag + '>' + (desc.elId ? ' #' + desc.elId : '') + ' · ' + placementShortBadge(desc) + gridTag;
+  handle.title = describePlacement(desc);
   wrap.appendChild(handle);
 
   // overlap badge
@@ -247,8 +426,8 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   if (ownGridEnabled) {
     const g = desc.grid;
     inner.style.display = 'grid';
-    inner.style.gridTemplateColumns = 'repeat(' + clampInt(g.cols, 1, 48, 4) + ', 1fr)';
-    inner.style.gridTemplateRows = 'repeat(' + clampInt(g.rows, 1, 48, 4) + ', 1fr)';
+    inner.style.gridTemplateColumns = gridTemplateCSS(g, 'col');
+    inner.style.gridTemplateRows = gridTemplateCSS(g, 'row');
     inner.style.gap = clampInt(g.gap, 0, 48, 4) + 'px';
     inner.style.position = 'relative';
     if (g.showGrid) {
@@ -263,8 +442,8 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   // render children inside
   childrenOf(desc.uid).forEach(ch => renderElToCanvas(ch, inner, overlapData));
 
-  // render overlap zones inside this element's inner grid
-  if (ownGridEnabled && overlapData) {
+  // render overlap zones inside this element's inner grid (including px / custom-grid collisions!)
+  if (overlapData) {
     renderOverlapZones(inner, desc.uid, overlapData.pairs);
   }
 
@@ -273,7 +452,7 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   // resize handle
   const rh = document.createElement('div');
   rh.className = 'el-resize';
-  rh.title = inGrid ? 'Drag to resize grid span' : 'Drag to resize';
+  rh.title = pl.mode === 'grid' ? 'Drag to resize grid span' : 'Drag to resize (px)';
   wrap.appendChild(rh);
 
   parentDom.appendChild(wrap);
@@ -352,21 +531,109 @@ function renderElToCanvas(desc, parentDom, overlapData) {
   }
 }
 
-/* ── Left-hold drag to move element (Grid snap + cross-container OR free px) ── */
+/* ── Left-hold drag to move element (Shared Grid, Custom C×R Grid, or px offset) ── */
 function startElementDrag(desc, wrap, startEvent) {
+  const pl = ensureElPlacement(desc);
   const startX = startEvent.clientX;
   const startY = startEvent.clientY;
-  const origX = desc.x, origY = desc.y;
+  const origOffX = pl.offsetX, origOffY = pl.offsetY;
   const origParent = desc.parentUid;
+  const stageEl = document.getElementById('canvas');
+  const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+
+  // Pixel-offset mode: smooth free drag with exact top-left px coordinates!
+  if (pl.mode === 'px') {
+    let dragging = false;
+    function onPxMove(ev) {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!dragging && Math.hypot(dx, dy) < 3) return;
+      dragging = true;
+      wrap.classList.add('is-dragging');
+      pl.offsetX = Math.max(0, Math.round(origOffX + dx / scale));
+      pl.offsetY = Math.max(0, Math.round(origOffY + dy / scale));
+      desc.x = pl.offsetX;
+      desc.y = pl.offsetY;
+      wrap.style.left = Math.round(pl.offsetX * scale) + 'px';
+      wrap.style.top = Math.round(pl.offsetY * scale) + 'px';
+      const handle = wrap.querySelector(':scope > .el-handle');
+      if (handle) handle.textContent = '<' + desc.tag + '> · ↓' + pl.offsetY + 'px →' + pl.offsetX + 'px';
+      syncPropsPosition();
+    }
+    function onPxUp() {
+      document.removeEventListener('mousemove', onPxMove);
+      document.removeEventListener('mouseup', onPxUp);
+      wrap.classList.remove('is-dragging');
+      if (!dragging) return;
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); selectElement(desc.uid);
+    }
+    document.addEventListener('mousemove', onPxMove);
+    document.addEventListener('mouseup', onPxUp);
+    return;
+  }
+
+  // Element's own custom C×R grid mode: snap to its OWN grid inside its scope!
+  if (pl.useCustomGrid) {
+    const scopeDom = origParent
+      ? document.querySelector('.el-wrapper[data-uid="' + origParent + '"] > .el-content > .canvas-rendered-el')
+      : stageEl;
+    const customGrid = { cols: pl.cols, rows: pl.rows, enabled: true };
+    const startCell = scopeDom ? pointToGridCell(startX, startY, scopeDom, customGrid) : { col: pl.col, row: pl.row };
+    const offC = startCell.col - pl.col;
+    const offR = startCell.row - pl.row;
+    let dragging = false;
+    let lastRect = null;
+    function onCModeMove(ev) {
+      if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+      dragging = true;
+      wrap.classList.add('is-dragging');
+      if (!scopeDom) return;
+      const cell = pointToGridCell(ev.clientX, ev.clientY, scopeDom, customGrid);
+      const cand = clampGridPos({ col: cell.col - offC, row: cell.row - offR, colSpan: pl.colSpan, rowSpan: pl.rowSpan }, customGrid);
+      const pct = customGridPosToPercent({ ...pl, ...cand });
+      const hits = checkCandidateOverlaps(origParent, cand, desc.uid, customGrid);
+      clearSnapGhosts();
+      const g = document.createElement('div');
+      g.className = 'grid-snap-ghost' + (hits.length ? ' is-overlap' : '');
+      g.style.position = 'absolute';
+      g.style.left = pct.leftPct + '%';
+      g.style.top = pct.topPct + '%';
+      g.style.width = pct.widthPct + '%';
+      g.style.height = pct.heightPct + '%';
+      g.textContent = (hits.length ? '⚠ ' : '') + '[' + pl.cols + '×' + pl.rows + '] (' + cand.col + ',' + cand.row + ')';
+      scopeDom.appendChild(g);
+      lastRect = cand;
+    }
+    function onCModeUp() {
+      document.removeEventListener('mousemove', onCModeMove);
+      document.removeEventListener('mouseup', onCModeUp);
+      wrap.classList.remove('is-dragging');
+      clearSnapGhosts();
+      if (!dragging || !lastRect) return;
+      pl.col = lastRect.col; pl.row = lastRect.row;
+      pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
+      desc.gridPos = { ...lastRect };
+      const hits = checkCandidateOverlaps(origParent, desc.gridPos, desc.uid, customGrid);
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); selectElement(desc.uid);
+      if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
+    }
+    document.addEventListener('mousemove', onCModeMove);
+    document.addEventListener('mouseup', onCModeUp);
+    return;
+  }
+
+  // Shared parent grid mode (original behavior + cross-container drop!)
   const origGrid = getGridForParent(origParent);
   const inGridMode = !!(origGrid && origGrid.enabled);
+  const origX = desc.x, origY = desc.y;
 
-  // Record grab cell offset so element moves naturally from where user grabbed
   let offsetCol = 0, offsetRow = 0;
   if (inGridMode && desc.gridPos) {
     const startDom = origParent
       ? document.querySelector('.el-wrapper[data-uid="' + origParent + '"] > .el-content > .canvas-rendered-el')
-      : document.getElementById('canvas');
+      : stageEl;
     if (startDom) {
       const startCell = pointToGridCell(startX, startY, startDom, origGrid);
       offsetCol = startCell.col - desc.gridPos.col;
@@ -386,7 +653,6 @@ function startElementDrag(desc, wrap, startEvent) {
     wrap.classList.add('is-dragging');
 
     if (inGridMode || App.body.grid.enabled) {
-      // Hold Alt to stay/drop onto Global Grid instead of entering a div grid
       const forceGlobal = ev.altKey;
       const target = findTargetGridUnderPoint(ev.clientX, ev.clientY, desc.uid, forceGlobal);
       const cell = pointToGridCell(ev.clientX, ev.clientY, target.gridDom, target.grid);
@@ -410,7 +676,6 @@ function startElementDrag(desc, wrap, startEvent) {
       lastTarget = target;
       lastRect = cand;
     } else {
-      // Free pixel drag fallback
       desc.x = Math.max(0, Math.round(origX + dx));
       desc.y = Math.max(0, Math.round(origY + dy));
       wrap.style.left = desc.x + 'px';
@@ -438,6 +703,10 @@ function startElementDrag(desc, wrap, startEvent) {
       if (changedParent || changedPos) {
         desc.parentUid = lastTarget.parentUid;
         desc.gridPos = lastRect;
+        pl.cols = lastTarget.grid.cols;
+        pl.rows = lastTarget.grid.rows;
+        pl.col = lastRect.col; pl.row = lastRect.row;
+        pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
         const hits = checkCandidateOverlaps(desc.parentUid, desc.gridPos, desc.uid);
         pushHistory();
         saveToStorage();
@@ -461,37 +730,54 @@ function startElementDrag(desc, wrap, startEvent) {
   document.addEventListener('mouseup', onUp);
 }
 
-/* ── Resize element (snapped to grid cells OR pixel resize) ── */
+/* ── Resize element (Shared Grid, Custom C×R Grid, or px size) ── */
 function startElementResize(desc, wrap, startEvent) {
+  const pl = ensureElPlacement(desc);
   const startX = startEvent.clientX;
   const startY = startEvent.clientY;
-  const parentGrid = getGridForParent(desc.parentUid);
-  const inGrid = !!(parentGrid && parentGrid.enabled);
-  const origW = wrap.offsetWidth;
-  const origH = wrap.offsetHeight;
+  const stageEl = document.getElementById('canvas');
+  const scale = (stageEl && stageEl.offsetWidth > 0) ? (stageEl.offsetWidth / STAGE_W) : 1;
+  const origW = desc.w || 120;
+  const origH = desc.h || 40;
+  const inPx = pl.mode === 'px';
+  const customGrid = pl.mode === 'grid' && pl.useCustomGrid;
+  const effGrid = getElementEffectiveGrid(desc);
+  const inGrid = pl.mode === 'grid';
   let lastRect = null;
 
   const gridDom = desc.parentUid
     ? document.querySelector('.el-wrapper[data-uid="' + desc.parentUid + '"] > .el-content > .canvas-rendered-el')
-    : document.getElementById('canvas');
+    : stageEl;
 
   function onMove(ev) {
-    if (inGrid && gridDom) {
-      const cell = pointToGridCell(ev.clientX, ev.clientY, gridDom, parentGrid);
-      const colSpan = clampInt(cell.col - desc.gridPos.col + 1, 1, parentGrid.cols - desc.gridPos.col + 1, desc.gridPos.colSpan);
-      const rowSpan = clampInt(cell.row - desc.gridPos.row + 1, 1, parentGrid.rows - desc.gridPos.row + 1, desc.gridPos.rowSpan);
-      const cand = { col: desc.gridPos.col, row: desc.gridPos.row, colSpan, rowSpan };
-      const hits = checkCandidateOverlaps(desc.parentUid, cand, desc.uid);
+    if (inPx) {
+      desc.w = Math.max(24, Math.round(origW + (ev.clientX - startX) / scale));
+      desc.h = Math.max(16, Math.round(origH + (ev.clientY - startY) / scale));
+      wrap.style.width = Math.max(16, Math.round(desc.w * scale)) + 'px';
+      wrap.style.height = Math.max(14, Math.round(desc.h * scale)) + 'px';
+      syncPropsSize();
+    } else if (inGrid && gridDom) {
+      const cell = pointToGridCell(ev.clientX, ev.clientY, gridDom, effGrid);
+      const colSpan = clampInt(cell.col - pl.col + 1, 1, effGrid.cols - pl.col + 1, pl.colSpan);
+      const rowSpan = clampInt(cell.row - pl.row + 1, 1, effGrid.rows - pl.row + 1, pl.rowSpan);
+      const cand = { col: pl.col, row: pl.row, colSpan, rowSpan };
+      const hits = checkCandidateOverlaps(desc.parentUid, cand, desc.uid, customGrid ? effGrid : null);
       const label = (hits.length ? '⚠ ' : '') + colSpan + '×' + rowSpan
         + (hits.length ? ' overlaps ' + hits.map(elShortLabel).join(', ') : '');
-      showSnapGhost(gridDom, cand, label, hits.length > 0);
+      if (customGrid) {
+        const pct = customGridPosToPercent({ ...pl, ...cand });
+        clearSnapGhosts();
+        const g = document.createElement('div');
+        g.className = 'grid-snap-ghost' + (hits.length ? ' is-overlap' : '');
+        g.style.position = 'absolute';
+        g.style.left = pct.leftPct + '%'; g.style.top = pct.topPct + '%';
+        g.style.width = pct.widthPct + '%'; g.style.height = pct.heightPct + '%';
+        g.textContent = label;
+        gridDom.appendChild(g);
+      } else {
+        showSnapGhost(gridDom, cand, label, hits.length > 0);
+      }
       lastRect = cand;
-    } else {
-      desc.w = Math.max(30, origW + ev.clientX - startX);
-      desc.h = Math.max(16, origH + ev.clientY - startY);
-      wrap.style.width  = desc.w + 'px';
-      wrap.style.height = desc.h + 'px';
-      syncPropsSize();
     }
   }
 
@@ -500,19 +786,16 @@ function startElementResize(desc, wrap, startEvent) {
     document.removeEventListener('mouseup', onUp);
     clearSnapGhosts();
     if (inGrid && lastRect) {
-      desc.gridPos = lastRect;
-      const hits = checkCandidateOverlaps(desc.parentUid, desc.gridPos, desc.uid);
-      pushHistory();
-      saveToStorage();
-      refreshCanvas();
-      refreshLayers();
-      selectElement(desc.uid);
-      if (hits.length) {
-        toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
-      }
+      pl.col = lastRect.col; pl.row = lastRect.row;
+      pl.colSpan = lastRect.colSpan; pl.rowSpan = lastRect.rowSpan;
+      desc.gridPos = { ...lastRect };
+      const hits = checkCandidateOverlaps(desc.parentUid, desc.gridPos, desc.uid, customGrid ? effGrid : null);
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); selectElement(desc.uid);
+      if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
     } else {
-      pushHistory();
-      saveToStorage();
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); selectElement(desc.uid);
     }
   }
 

@@ -23,6 +23,8 @@ window.App = {
       rows: 9,
       gap: 4,
       showGrid: true,
+      colTracks: null,  // optional array of CSS sizes e.g. ['20%', '60%', '20%']
+      rowTracks: null,  // optional array of CSS sizes e.g. ['12%', '76%', '12%']
     },
   },
   // stage viewport zoom ('fit' or numeric scale)
@@ -205,6 +207,12 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
   } else if (gridPosOverride) {
     defaultGridPos = { ...defaultGridPos, ...gridPosOverride };
   }
+  const pGrid = typeof getGridForParent === 'function'
+    ? getGridForParent(parentUid)
+    : { cols: 16, rows: 9 };
+  const useCustom = !!(gridPosOverride && gridPosOverride.useCustomGrid);
+  const gCols = useCustom ? (gridPosOverride.cols || pGrid.cols) : pGrid.cols;
+  const gRows = useCustom ? (gridPosOverride.rows || pGrid.rows) : pGrid.rows;
   return {
     uid: uid(),
     tag: item.tag,
@@ -216,14 +224,27 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
     alt: '',
     placeholder: '',
     inputType: item.inputType || '',
-    // position (used when parent grid is disabled)
+    // position (kept in sync with placement.offsetX / offsetY for px mode)
     x: x || 40,
     y: y || 40,
-    // size (used when parent grid is disabled or as initial hint)
+    // size (used in px mode or as initial hint)
     w: item.w || 120,
     h: item.h || 40,
-    // placement within parent's grid (global canvas or parent container div)
+    // placement within parent's grid (kept in sync with placement)
     gridPos: defaultGridPos,
+    // element's own saved placement setting (Global/Local + grid/px + own C×R grid + exact position)
+    placement: {
+      mode: 'grid',
+      useCustomGrid: useCustom,
+      cols: gCols,
+      rows: gRows,
+      col: defaultGridPos.col,
+      row: defaultGridPos.row,
+      colSpan: defaultGridPos.colSpan,
+      rowSpan: defaultGridPos.rowSpan,
+      offsetX: Math.max(0, Math.round(x || 40)),
+      offsetY: Math.max(0, Math.round(y || 40)),
+    },
     // this element's own inner grid (for container elements)
     grid: {
       enabled: false,
@@ -231,6 +252,8 @@ function createElDescriptor(item, x, y, parentUid, gridPosOverride) {
       rows: 4,
       gap: 4,
       showGrid: true,
+      colTracks: null,
+      rowTracks: null,
     },
     // style
     color: item.color || DEFAULT_TEXT_COLOR,

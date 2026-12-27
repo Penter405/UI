@@ -135,11 +135,13 @@ function refreshLayers() {
     const kids = childrenOf(uid);
     let toggleHtml = '<span class="layer-toggle">' + (kids.length ? '▼' : '·') + '</span>';
     const idLabel = desc.elId ? '#' + desc.elId : (desc.elClass ? '.' + desc.elClass.split(' ')[0] : '');
+    const plBadge = typeof placementShortBadge === 'function' ? placementShortBadge(desc) : '';
     const gridBadge = hasOwnGrid ? '<span class="layer-grid-badge">' + desc.grid.cols + '×' + desc.grid.rows + '</span>' : '';
     const warnBadge = isOverlap ? '<span class="layer-warn-badge" title="Overlaps sibling element">⚠</span>' : '';
+    node.title = typeof describePlacement === 'function' ? describePlacement(desc) : '';
     node.innerHTML = toggleHtml +
       '<span class="layer-tag">&lt;' + desc.tag + '&gt;</span>' +
-      '<span class="layer-id-label">' + escapeAttr(idLabel) + '</span>' +
+      '<span class="layer-id-label">' + escapeAttr(idLabel || plBadge) + '</span>' +
       gridBadge + warnBadge +
       '<span class="layer-actions">' +
         '<button class="layer-act-btn" data-act="dup" title="Duplicate">⧉</button>' +
@@ -234,39 +236,106 @@ function refreshProps() {
   badge.style.display = '';
   badge.textContent = '<' + d.tag + '>';
 
-  // Grid Placement & Elemental Grid section
+  // ── Element Self-Placement Summary & Controls ──
+  const pl = ensureElPlacement(d);
+  const isLocal = d.parentUid !== null;
   const pGrid = getGridForParent(d.parentUid);
-  const inGrid = !!(pGrid && pGrid.enabled);
+  const effGrid = getElementEffectiveGrid(d);
+
+  // Plain-English summary card
+  const sumEl = document.getElementById('prop-placement-summary');
+  if (sumEl) sumEl.textContent = describePlacement(d);
+
+  // Scope segmented buttons & parent dropdown
+  const bGlobal = document.getElementById('btn-scope-global');
+  const bLocal = document.getElementById('btn-scope-local');
+  const rowScope = document.getElementById('row-grid-scope');
+  if (bGlobal) bGlobal.classList.toggle('active', !isLocal);
+  if (bLocal) bLocal.classList.toggle('active', isLocal);
+  if (rowScope) rowScope.style.display = isLocal ? '' : 'none';
+
   const scopeSel = document.getElementById('prop-grid-scope');
   if (scopeSel) {
-    scopeSel.innerHTML = '<option value="">Global Grid (1920×1080)</option>';
+    scopeSel.innerHTML = '';
     const blocked = new Set([d.uid, ...descendants(d.uid, 999)]);
+    let hasContainer = false;
     App.elements.forEach(cand => {
       if (blocked.has(cand.uid) || !canBeGridContainer(cand.tag)) return;
+      hasContainer = true;
       const o = document.createElement('option');
       o.value = cand.uid;
-      const gTag = cand.grid && cand.grid.enabled ? ' [' + cand.grid.cols + '×' + cand.grid.rows + ']' : ' (enable grid)';
+      const gTag = cand.grid && cand.grid.enabled ? ' [' + cand.grid.cols + '×' + cand.grid.rows + ']' : '';
       o.textContent = '<' + cand.tag + '>' + (cand.elId ? ' #' + cand.elId : '') + gTag;
       if (cand.uid === d.parentUid) o.selected = true;
       scopeSel.appendChild(o);
     });
-  }
-  const posControls = document.getElementById('el-grid-pos-controls');
-  if (posControls) {
-    posControls.style.display = inGrid ? '' : 'none';
-    if (inGrid && d.gridPos) {
-      const colIn = document.getElementById('prop-grid-col');
-      const rowIn = document.getElementById('prop-grid-row');
-      const csIn = document.getElementById('prop-grid-colspan');
-      const rsIn = document.getElementById('prop-grid-rowspan');
-      colIn.max = pGrid.cols; rowIn.max = pGrid.rows;
-      csIn.max = pGrid.cols; rsIn.max = pGrid.rows;
-      colIn.value = d.gridPos.col;
-      rowIn.value = d.gridPos.row;
-      csIn.value = d.gridPos.colSpan;
-      rsIn.value = d.gridPos.rowSpan;
+    if (!hasContainer) {
+      scopeSel.innerHTML = '<option value="">(no container elements yet)</option>';
     }
   }
+
+  // Mode segmented buttons
+  const bGridMode = document.getElementById('btn-mode-grid');
+  const bPxMode = document.getElementById('btn-mode-px');
+  if (bGridMode) bGridMode.classList.toggle('active', pl.mode === 'grid');
+  if (bPxMode) bPxMode.classList.toggle('active', pl.mode === 'px');
+
+  const gridControls = document.getElementById('el-grid-pos-controls');
+  const pxControls = document.getElementById('el-px-pos-controls');
+  if (gridControls) gridControls.style.display = pl.mode === 'grid' ? '' : 'none';
+  if (pxControls) pxControls.style.display = pl.mode === 'px' ? '' : 'none';
+
+  if (pl.mode === 'grid') {
+    const bParentSrc = document.getElementById('btn-gsrc-parent');
+    const bCustomSrc = document.getElementById('btn-gsrc-custom');
+    if (bParentSrc) {
+      bParentSrc.classList.toggle('active', !pl.useCustomGrid);
+      bParentSrc.textContent = 'Parent Grid (' + pGrid.cols + '×' + pGrid.rows + ')';
+    }
+    if (bCustomSrc) {
+      bCustomSrc.classList.toggle('active', !!pl.useCustomGrid);
+      bCustomSrc.textContent = 'Own Grid (' + (pl.useCustomGrid ? pl.cols + '×' + pl.rows : 'C×R') + ')';
+    }
+    const rowCustom = document.getElementById('row-custom-grid-dims');
+    if (rowCustom) rowCustom.style.display = pl.useCustomGrid ? '' : 'none';
+    const cColsIn = document.getElementById('prop-custom-cols');
+    const cRowsIn = document.getElementById('prop-custom-rows');
+    if (cColsIn) cColsIn.value = pl.cols;
+    if (cRowsIn) cRowsIn.value = pl.rows;
+
+    const colIn = document.getElementById('prop-grid-col');
+    const rowIn = document.getElementById('prop-grid-row');
+    const csIn = document.getElementById('prop-grid-colspan');
+    const rsIn = document.getElementById('prop-grid-rowspan');
+    colIn.max = effGrid.cols; rowIn.max = effGrid.rows;
+    csIn.max = effGrid.cols; rsIn.max = effGrid.rows;
+    colIn.value = pl.col;
+    rowIn.value = pl.row;
+    csIn.value = pl.colSpan;
+    rsIn.value = pl.rowSpan;
+
+    const pctEl = document.getElementById('prop-grid-pct-readout');
+    if (pctEl) {
+      const nr = getNormalizedRect(d);
+      const r1 = v => Math.round(v * 1000) / 10;
+      pctEl.textContent = 'Left ' + r1(nr.x1) + '% · Top ' + r1(nr.y1) + '% · W ' + r1(nr.x2 - nr.x1) + '% · H ' + r1(nr.y2 - nr.y1) + '%';
+    }
+  } else {
+    const anch = document.getElementById('px-anchor-parent');
+    if (anch) anch.textContent = isLocal ? elShortLabel(findEl(d.parentUid)) : 'Global (1920×1080)';
+    const pxX = document.getElementById('prop-px-x');
+    const pxY = document.getElementById('prop-px-y');
+    const pxW = document.getElementById('prop-px-w');
+    const pxH = document.getElementById('prop-px-h');
+    if (pxX) pxX.value = pl.offsetX;
+    if (pxY) pxY.value = pl.offsetY;
+    if (pxW) pxW.value = d.w || 120;
+    if (pxH) pxH.value = d.h || 40;
+  }
+
+  // Hide legacy size hint section when in px mode (already shown above)
+  const legSize = document.getElementById('legacy-size-section');
+  if (legSize) legSize.style.display = pl.mode === 'px' ? 'none' : '';
   // Overlap banner for selected element
   const ovBanner = document.getElementById('prop-overlap-banner');
   const ovText = document.getElementById('prop-overlap-text');
@@ -403,18 +472,35 @@ function refreshProps() {
 }
 
 function syncPropsPosition() {
-  if (!App.selected) return;
+  if (!App.selected || App.selected === '__body__') return;
   const d = findEl(App.selected);
   if (!d) return;
-  document.getElementById('prop-left').value = d.x;
-  document.getElementById('prop-top').value = d.y;
+  const pl = ensureElPlacement(d);
+  const pxX = document.getElementById('prop-px-x');
+  const pxY = document.getElementById('prop-px-y');
+  if (pxX) pxX.value = pl.offsetX;
+  if (pxY) pxY.value = pl.offsetY;
+  const l = document.getElementById('prop-left');
+  const t = document.getElementById('prop-top');
+  if (l) l.value = d.x;
+  if (t) t.value = d.y;
+  const sumEl = document.getElementById('prop-placement-summary');
+  if (sumEl) sumEl.textContent = describePlacement(d);
 }
 function syncPropsSize() {
-  if (!App.selected) return;
+  if (!App.selected || App.selected === '__body__') return;
   const d = findEl(App.selected);
   if (!d) return;
-  document.getElementById('prop-width').value = d.w;
-  document.getElementById('prop-height').value = d.h;
+  const wEl = document.getElementById('prop-width');
+  const hEl = document.getElementById('prop-height');
+  if (wEl) wEl.value = d.w;
+  if (hEl) hEl.value = d.h;
+  const pxW = document.getElementById('prop-px-w');
+  const pxH = document.getElementById('prop-px-h');
+  if (pxW) pxW.value = d.w;
+  if (pxH) pxH.value = d.h;
+  const sumEl = document.getElementById('prop-placement-summary');
+  if (sumEl) sumEl.textContent = describePlacement(d);
 }
 
 /* ── Bind all prop inputs ── */
@@ -534,9 +620,9 @@ function bindProps() {
   const bgs = document.getElementById('body-grid-show');
   if (bgs) bgs.addEventListener('change', () => { App.body.grid.showGrid = bgs.checked; saveToStorage(); refreshCanvas(); });
   const bgc = document.getElementById('body-grid-cols');
-  if (bgc) bgc.addEventListener('change', () => { App.body.grid.cols = clampInt(bgc.value, 1, 48, 16); applyGlobalGridChange(); });
+  if (bgc) bgc.addEventListener('change', () => { setGridDimensions(App.body.grid, bgc.value, App.body.grid.rows, null, true); applyGlobalGridChange(); });
   const bgr = document.getElementById('body-grid-rows');
-  if (bgr) bgr.addEventListener('change', () => { App.body.grid.rows = clampInt(bgr.value, 1, 48, 9); applyGlobalGridChange(); });
+  if (bgr) bgr.addEventListener('change', () => { setGridDimensions(App.body.grid, App.body.grid.cols, bgr.value, null, true); applyGlobalGridChange(); });
   const bgg = document.getElementById('body-grid-gap');
   if (bgg) bgg.addEventListener('change', () => { App.body.grid.gap = clampInt(bgg.value, 0, 48, 4); applyGlobalGridChange(); });
 
@@ -544,11 +630,27 @@ function bindProps() {
     btn.addEventListener('click', () => {
       const [c, r] = btn.dataset.globalPreset.split(',').map(Number);
       App.body.grid.enabled = true;
-      App.body.grid.cols = c;
-      App.body.grid.rows = r;
+      setGridDimensions(App.body.grid, c, r, null, false);
       applyGlobalGridChange();
       toast('Global Grid → ' + c + '×' + r, 'success');
     });
+  });
+
+  // Call Grid modal buttons (canvas bar, ruler corner, body panel, element panel)
+  const callGridBtn = document.getElementById('btn-call-grid');
+  if (callGridBtn) callGridBtn.addEventListener('click', () => {
+    const scope = (App.selected && App.selected !== '__body__' && canBeGridContainer(findEl(App.selected)?.tag))
+      ? App.selected
+      : null;
+    openCallGridModal(scope, null);
+  });
+  const rulerCorner = document.getElementById('ruler-corner');
+  if (rulerCorner) rulerCorner.addEventListener('click', () => openCallGridModal(null, null));
+  const bodyCallBtn = document.getElementById('btn-body-call-grid');
+  if (bodyCallBtn) bodyCallBtn.addEventListener('click', () => openCallGridModal(null, null));
+  const elCallBtn = document.getElementById('btn-el-call-grid');
+  if (elCallBtn) elCallBtn.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') openCallGridModal(App.selected, null);
   });
 
   // Canvas bar controls
@@ -560,12 +662,12 @@ function bindProps() {
   });
   const barCols = document.getElementById('bar-grid-cols');
   if (barCols) barCols.addEventListener('change', () => {
-    App.body.grid.cols = clampInt(barCols.value, 1, 48, 16);
+    setGridDimensions(App.body.grid, barCols.value, App.body.grid.rows, null, true);
     applyGlobalGridChange();
   });
   const barRows = document.getElementById('bar-grid-rows');
   if (barRows) barRows.addEventListener('change', () => {
-    App.body.grid.rows = clampInt(barRows.value, 1, 48, 9);
+    setGridDimensions(App.body.grid, App.body.grid.cols, barRows.value, null, true);
     applyGlobalGridChange();
   });
   const barGap = document.getElementById('bar-grid-gap');
@@ -581,22 +683,88 @@ function bindProps() {
   const ovBadge = document.getElementById('overlap-badge');
   if (ovBadge) ovBadge.addEventListener('click', () => jumpToNextOverlap());
 
-  // ── Element Grid Placement bindings ──
+  // ── Element Self-Placement bindings (Scope / Mode / Custom C×R / Top-Left px) ──
+  const bScopeGlobal = document.getElementById('btn-scope-global');
+  if (bScopeGlobal) bScopeGlobal.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') setElGridScope(App.selected, null);
+  });
+  const bScopeLocal = document.getElementById('btn-scope-local');
+  if (bScopeLocal) bScopeLocal.addEventListener('click', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    if (d.parentUid) return;
+    const blocked = new Set([d.uid, ...descendants(d.uid, 999)]);
+    const firstParent = App.elements.find(c => !blocked.has(c.uid) && canBeGridContainer(c.tag));
+    if (!firstParent) {
+      toast('Add a container (e.g. <div>) first to place inside it', 'warn');
+      return;
+    }
+    setElGridScope(d.uid, firstParent.uid);
+  });
   const scopeSel = document.getElementById('prop-grid-scope');
   if (scopeSel) scopeSel.addEventListener('change', () => {
     if (!App.selected || App.selected === '__body__') return;
-    setElGridScope(App.selected, scopeSel.value || null);
+    if (scopeSel.value) setElGridScope(App.selected, scopeSel.value);
   });
+
+  // Mode toggle: Grid vs Top-Left px
+  const bModeGrid = document.getElementById('btn-mode-grid');
+  if (bModeGrid) bModeGrid.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') setElPlacementMode(App.selected, 'grid');
+  });
+  const bModePx = document.getElementById('btn-mode-px');
+  if (bModePx) bModePx.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') setElPlacementMode(App.selected, 'px');
+  });
+
+  // Grid source toggle: Parent Grid vs Own Custom C×R Grid
+  const bSrcParent = document.getElementById('btn-gsrc-parent');
+  if (bSrcParent) bSrcParent.addEventListener('click', () => {
+    if (App.selected && App.selected !== '__body__') setElCustomGrid(App.selected, false);
+  });
+  const bSrcCustom = document.getElementById('btn-gsrc-custom');
+  if (bSrcCustom) bSrcCustom.addEventListener('click', () => {
+    if (!App.selected || App.selected === '__body__') return;
+    const d = findEl(App.selected);
+    const pl = ensureElPlacement(d);
+    setElCustomGrid(d.uid, true, pl.useCustomGrid ? pl.cols : 3, pl.useCustomGrid ? pl.rows : 2);
+  });
+
+  // Own custom grid cols / rows inputs
+  function bindCustomGridDim(id, key) {
+    const inp = document.getElementById(id);
+    if (!inp) return;
+    inp.addEventListener('change', () => {
+      if (!App.selected || App.selected === '__body__') return;
+      const d = findEl(App.selected);
+      const pl = ensureElPlacement(d);
+      pl.useCustomGrid = true;
+      pl[key] = clampInt(inp.value, 1, 48, pl[key]);
+      const clamped = clampGridPos(pl, { cols: pl.cols, rows: pl.rows });
+      pl.col = clamped.col; pl.row = clamped.row;
+      pl.colSpan = clamped.colSpan; pl.rowSpan = clamped.rowSpan;
+      d.gridPos = { ...clamped };
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); refreshProps();
+    });
+  }
+  bindCustomGridDim('prop-custom-cols', 'cols');
+  bindCustomGridDim('prop-custom-rows', 'rows');
+
   function bindGridPosNum(id, key) {
     const inp = document.getElementById(id);
     if (!inp) return;
     inp.addEventListener('change', () => {
       if (!App.selected || App.selected === '__body__') return;
       const d = findEl(App.selected);
-      const g = getGridForParent(d.parentUid);
-      d.gridPos[key] = clampInt(inp.value, 1, 48, d.gridPos[key]);
-      d.gridPos = clampGridPos(d.gridPos, g);
-      const hits = checkCandidateOverlaps(d.parentUid, d.gridPos, d.uid);
+      const pl = ensureElPlacement(d);
+      const g = getElementEffectiveGrid(d);
+      pl[key] = clampInt(inp.value, 1, 48, pl[key]);
+      const clamped = clampGridPos(pl, g);
+      pl.col = clamped.col; pl.row = clamped.row;
+      pl.colSpan = clamped.colSpan; pl.rowSpan = clamped.rowSpan;
+      d.gridPos = { ...clamped };
+      const hits = checkCandidateOverlaps(d.parentUid, d.gridPos, d.uid, g.isCustom ? g : null);
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
       if (hits.length) toast('⚠ Overlap with ' + hits.map(elShortLabel).join(', '), 'warn');
@@ -606,6 +774,23 @@ function bindProps() {
   bindGridPosNum('prop-grid-row', 'row');
   bindGridPosNum('prop-grid-colspan', 'colSpan');
   bindGridPosNum('prop-grid-rowspan', 'rowSpan');
+
+  // Top-left px offset bindings
+  function bindPxNum(id, handler) {
+    const inp = document.getElementById(id);
+    if (!inp) return;
+    inp.addEventListener('change', () => {
+      if (!App.selected || App.selected === '__body__') return;
+      const d = findEl(App.selected);
+      handler(d, ensureElPlacement(d), clampInt(inp.value, 0, 4000, 0));
+      pushHistory(); saveToStorage();
+      refreshCanvas(); refreshLayers(); refreshProps();
+    });
+  }
+  bindPxNum('prop-px-x', (d, pl, v) => { pl.offsetX = v; d.x = v; });
+  bindPxNum('prop-px-y', (d, pl, v) => { pl.offsetY = v; d.y = v; });
+  bindPxNum('prop-px-w', (d, pl, v) => { d.w = Math.max(10, v); });
+  bindPxNum('prop-px-h', (d, pl, v) => { d.h = Math.max(10, v); });
 
   const autoBtn = document.getElementById('btn-auto-place');
   if (autoBtn) autoBtn.addEventListener('click', () => {
@@ -654,8 +839,7 @@ function bindProps() {
     if (!App.selected || App.selected === '__body__') return;
     const d = findEl(App.selected);
     if (!d.grid) return;
-    d.grid.cols = clampInt(ownCols.value, 1, 48, 4);
-    clampChildrenToGrid(d.uid, d.grid);
+    setGridDimensions(d.grid, ownCols.value, d.grid.rows, d.uid, true);
     pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers();
   });
   const ownRows = document.getElementById('prop-own-grid-rows');
@@ -663,8 +847,7 @@ function bindProps() {
     if (!App.selected || App.selected === '__body__') return;
     const d = findEl(App.selected);
     if (!d.grid) return;
-    d.grid.rows = clampInt(ownRows.value, 1, 48, 4);
-    clampChildrenToGrid(d.uid, d.grid);
+    setGridDimensions(d.grid, d.grid.cols, ownRows.value, d.uid, true);
     pushHistory(); saveToStorage(); refreshCanvas(); refreshLayers();
   });
   const ownGap = document.getElementById('prop-own-grid-gap');
@@ -681,7 +864,7 @@ function bindProps() {
       const d = findEl(App.selected);
       if (!d || !canBeGridContainer(d.tag)) return;
       const [c, r] = btn.dataset.elPreset.split(',').map(Number);
-      d.grid = { ...(d.grid || {}), enabled: true, cols: c, rows: r, gap: d.grid?.gap ?? 4, showGrid: true };
+      d.grid = { ...(d.grid || {}), enabled: true, cols: c, rows: r, gap: d.grid?.gap ?? 4, showGrid: true, colTracks: null, rowTracks: null };
       clampChildrenToGrid(d.uid, d.grid);
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
@@ -814,7 +997,7 @@ function bindToolbar() {
         margin: '',
         overflow: '',
         customAttrs: {},
-        grid: { enabled: true, cols: 16, rows: 9, gap: 4, showGrid: true },
+        grid: { enabled: true, cols: 16, rows: 9, gap: 4, showGrid: true, colTracks: null, rowTracks: null },
       };
       pushHistory(); saveToStorage();
       refreshCanvas(); refreshLayers(); refreshProps();
@@ -902,10 +1085,10 @@ function bindKeyboard() {
       const free = findFreeSlot(parentUid, Math.min(App.clipboard.gridPos?.colSpan || 2, g.cols), Math.min(App.clipboard.gridPos?.rowSpan || 1, g.rows), 1, 1);
       pasteElementAt(parentUid, free ? free.col : 1, free ? free.row : 1);
     }
-    // Arrow keys move selected element by 1 grid cell (Shift + Arrow resizes span!)
+    // Arrow keys move selected element (grid cell in Grid mode, 10px in Top-Left px mode!)
     if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key) && App.selected && App.selected !== '__body__') {
       const d = findEl(App.selected);
-      if (d && isParentGridEnabled(d.parentUid)) {
+      if (d) {
         e.preventDefault();
         if (e.shiftKey) {
           if (e.key === 'ArrowLeft')  resizeElByGrid(d.uid, -1, 0);

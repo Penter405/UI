@@ -63,8 +63,10 @@ function buildCSS(classMap) {
   if (b.padding) bodyRules.push('padding: ' + b.padding);
   if (b.grid && b.grid.enabled) {
     bodyRules.push('display: grid');
-    bodyRules.push('grid-template-columns: repeat(' + b.grid.cols + ', 1fr)');
-    bodyRules.push('grid-template-rows: repeat(' + b.grid.rows + ', 1fr)');
+    const cCss = typeof gridTemplateCSS === 'function' ? gridTemplateCSS(b.grid, 'col') : ('repeat(' + b.grid.cols + ', 1fr)');
+    const rCss = typeof gridTemplateCSS === 'function' ? gridTemplateCSS(b.grid, 'row') : ('repeat(' + b.grid.rows + ', 1fr)');
+    bodyRules.push('grid-template-columns: ' + cCss);
+    bodyRules.push('grid-template-rows: ' + rCss);
     bodyRules.push('gap: ' + (b.grid.gap || 0) + 'px');
     bodyRules.push('width: 100%');
     bodyRules.push('aspect-ratio: 16 / 9');
@@ -80,16 +82,39 @@ function buildCSS(classMap) {
     else if (d.elClass) sel = '.' + d.elClass.split(' ')[0];
     else sel = '.' + classMap[d.uid];
 
+    const pl = typeof ensureElPlacement === 'function' ? ensureElPlacement(d) : null;
+    const summaryComment = typeof describePlacement === 'function' ? ('/* ' + describePlacement(d) + ' */\n') : '';
     const rules = [];
     const parentGrid = typeof getGridForParent === 'function' ? getGridForParent(d.parentUid) : null;
-    const inGrid = !!(parentGrid && parentGrid.enabled && d.gridPos);
+    const sharedGrid = typeof isElUsingSharedParentGrid === 'function'
+      ? isElUsingSharedParentGrid(d)
+      : !!(parentGrid && parentGrid.enabled && d.gridPos);
+    const customGrid = !!(pl && pl.mode === 'grid' && pl.useCustomGrid);
+    const pxMode = !!(pl && pl.mode === 'px');
     const ownGrid = !!(d.grid && d.grid.enabled && (typeof canBeGridContainer !== 'function' || canBeGridContainer(d.tag)));
 
-    if (inGrid) {
+    // Ensure container acts as positioning context if any child uses absolute px or custom-grid placement
+    const hasAbsChild = childrenOf(d.uid).some(ch => ch.placement && (ch.placement.mode === 'px' || ch.placement.useCustomGrid));
+
+    if (sharedGrid) {
       rules.push('grid-column: ' + d.gridPos.col + ' / span ' + d.gridPos.colSpan);
       rules.push('grid-row: ' + d.gridPos.row + ' / span ' + d.gridPos.rowSpan);
       rules.push('min-width: 0');
       rules.push('min-height: 0');
+    } else if (customGrid && typeof customGridPosToPercent === 'function') {
+      const pct = customGridPosToPercent(pl);
+      const r2 = n => Math.round(n * 100) / 100;
+      rules.push('position: absolute');
+      rules.push('left: ' + r2(pct.leftPct) + '%');
+      rules.push('top: ' + r2(pct.topPct) + '%');
+      rules.push('width: ' + r2(pct.widthPct) + '%');
+      rules.push('height: ' + r2(pct.heightPct) + '%');
+    } else if (pxMode) {
+      rules.push('position: absolute');
+      rules.push('left: ' + pl.offsetX + 'px');
+      rules.push('top: ' + pl.offsetY + 'px');
+      rules.push('width: ' + d.w + 'px');
+      rules.push('height: ' + d.h + 'px');
     } else {
       if (!d.parentUid) {
         rules.push('position: absolute');
@@ -100,10 +125,16 @@ function buildCSS(classMap) {
       rules.push('height: ' + d.h + 'px');
     }
 
+    if (hasAbsChild && !d.position && !customGrid && !pxMode) {
+      rules.push('position: relative');
+    }
+
     if (ownGrid) {
       rules.push('display: grid');
-      rules.push('grid-template-columns: repeat(' + d.grid.cols + ', 1fr)');
-      rules.push('grid-template-rows: repeat(' + d.grid.rows + ', 1fr)');
+      const ecCss = typeof gridTemplateCSS === 'function' ? gridTemplateCSS(d.grid, 'col') : ('repeat(' + d.grid.cols + ', 1fr)');
+      const erCss = typeof gridTemplateCSS === 'function' ? gridTemplateCSS(d.grid, 'row') : ('repeat(' + d.grid.rows + ', 1fr)');
+      rules.push('grid-template-columns: ' + ecCss);
+      rules.push('grid-template-rows: ' + erCss);
       rules.push('gap: ' + (d.grid.gap || 0) + 'px');
     }
 
@@ -134,7 +165,7 @@ function buildCSS(classMap) {
     if (d.cursor) rules.push('cursor: ' + d.cursor);
     if (d.position) rules.push('position: ' + d.position);
 
-    css += sel + ' {\n  ' + rules.join(';\n  ') + ';\n}\n\n';
+    css += summaryComment + sel + ' {\n  ' + rules.join(';\n  ') + ';\n}\n\n';
   });
 
   return css;
